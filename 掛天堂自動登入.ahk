@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.2.0
+;@Ahk2Exe-SetVersion 1.2.1
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.2.0"
+global APP_VERSION := "1.2.1"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -1664,6 +1664,12 @@ PressAfk(a) {
         return
     ActivateGame(a.hwnd)
     Sleep N("AFK.DelayBeforeKey", 2) * 1000
+    ; 魂體轉換要在 Home 之前開（Home 開補血程式後再按技能會卡住）
+    if a.soul {
+        EnableSoul(a)
+        ActivateGame(a.hwnd)
+        Sleep 800
+    }
     key := C("AFK.Key", "Home")
     PressKey("{" key "}")
     if LaunchingAcc = a {
@@ -1674,8 +1680,6 @@ PressAfk(a) {
     AccLog(a, "已按 " key "，補血程式啟動")
     if N("AFK.AutoClick", 1) = 1 && a.hunt
         StartAutoHunt(a)
-    if a.soul
-        EnableSoul(a)
     a.status := "✔ 掛機中"
     if N("AFK.Minimize", 1) = 1 {
         Sleep 1000
