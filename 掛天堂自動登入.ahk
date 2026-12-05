@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.1.2
+;@Ahk2Exe-SetVersion 1.1.4
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.1.2"
+global APP_VERSION := "1.1.4"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -460,12 +460,12 @@ PickWindowProcess() {
 }
 
 ; ---------------- 帳號清單 ----------------
-NewAcc(name, user, pass, enabled := 1, cx := "", cy := "") {
-    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy
+NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0) {
+    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio
         , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
         , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
         , known: Map(), status: "", slotStart: 0
-        , pendingAfk: false, ingameSeen: false, ingameDebug: false}
+        , pendingAfk: false, ingameSeen: false, ingameDebug: false, pid: 0, waitDebug: false}
 }
 
 ResetRuntime(a) {
@@ -473,7 +473,7 @@ ResetRuntime(a) {
     if LaunchingAcc = a
         LaunchingAcc := 0
     a.hwnd := 0, a.state := "none", a.afk := false, a.attempts := 0
-    a.pendingAfk := false, a.ingameSeen := false, a.ingameDebug := false
+    a.pendingAfk := false, a.ingameSeen := false, a.ingameDebug := false, a.pid := 0, a.waitDebug := false
     a.cooldownUntil := 0, a.nextCheck := 0, a.lastKnown := A_TickCount
 }
 
@@ -482,7 +482,7 @@ RefreshLV() {
     Refreshing := true
     LV.Delete()
     for a in Accounts
-        LV.Add(a.enabled ? "Check" : "", a.name, a.user, CharText(a), a.status)
+        LV.Add(a.enabled ? "Check" : "", (a.prio ? "★ " : "") a.name, a.user, CharText(a), a.status)
     LV.ModifyCol(1, 120), LV.ModifyCol(2, 120), LV.ModifyCol(3, 80), LV.ModifyCol(4, 245)
     Refreshing := false
 }
@@ -521,8 +521,10 @@ EditAccount(idx) {
     eCX := dlg.Add("Edit", "x135 y120 w60 Number", src.charX)
     eCY := dlg.Add("Edit", "x200 y120 w60 Number", src.charY)
     dlg.Add("Text", "x135 y148 w220 c808080", "空白＝用「④ 登入座標」的共用設定")
-    ok := dlg.Add("Button", "x135 y180 w95 Default", "確定")
-    cancel := dlg.Add("Button", "x240 y180 w95", "取消")
+    ePrio := dlg.Add("Checkbox", "x15 y178 w330", "★ 優先帳號（最先登入、斷線最先重登）")
+    ePrio.Value := src.prio ? 1 : 0
+    ok := dlg.Add("Button", "x135 y212 w95 Default", "確定")
+    cancel := dlg.Add("Button", "x240 y212 w95", "取消")
 
     SaveIt(*) {
         n := Trim(eName.Value), u := Trim(eUser.Value), p := ePass.Value
@@ -544,8 +546,9 @@ EditAccount(idx) {
         }
         if idx {
             src.name := n, src.user := u, src.pass := p, src.charX := eCX.Value, src.charY := eCY.Value
+            src.prio := ePrio.Value
         } else
-            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value))
+            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value))
         RefreshLV()
         GuiToCfg()
         SaveConfig()
@@ -990,6 +993,7 @@ StartMonitor() {
         for a in Accounts {
             if !a.hwnd && InStr(t, Tag(a)) {
                 a.hwnd := h, a.state := "check", a.afk := true
+                try a.pid := WinGetPID("ahk_id " h)
                 matched := true
                 break
             }
@@ -1111,12 +1115,27 @@ Tick() {
 Step(a) {
     global LaunchingAcc, LastLaunchTick
     now := A_TickCount
-    a.nextCheck := now + Max(1, N("Timing.CheckInterval", 5)) * 1000
+    ; 正在登入的帳號每 1 秒檢查一次，其他帳號照設定
+    a.nextCheck := now + (LaunchingAcc = a ? 1000 : Max(1, N("Timing.CheckInterval", 5)) * 1000)
 
-    ; 視窗不見了 → 斷線/閃退
-    if a.hwnd && !WinExist("ahk_id " a.hwnd) {
-        AccLog(a, "遊戲視窗不見了（斷線或閃退），準備重開")
-        ResetRuntime(a)
+    ; 遊戲有時會換一個新視窗（例如按完同意後）→ 用同一個程式找回新視窗
+    if a.hwnd && !(WinExist("ahk_id " a.hwnd) && IsUsableWindow(a.hwnd)) {
+        nh := 0
+        if a.pid && ProcessExist(a.pid) {
+            for h in WinGetList("ahk_pid " a.pid)
+                if !IsBound(h) && IsUsableWindow(h) {
+                    nh := h
+                    break
+                }
+        }
+        if nh {
+            a.hwnd := nh
+            Tag(a, true)
+            AccLog(a, "遊戲換了新視窗，已重新對應")
+        } else if !WinExist("ahk_id " a.hwnd) {
+            AccLog(a, "遊戲視窗不見了（斷線或閃退），準備重開")
+            ResetRuntime(a)
+        }
     }
 
     switch a.state {
@@ -1127,12 +1146,20 @@ Step(a) {
                     SetAccStatus(a, "排隊等待開遊戲")
                 return
             }
+            ; 優先帳號先登入：還有★帳號在排隊時，一般帳號先等
+            if !a.prio && PriorityWaiting(a) {
+                a.nextCheck := now + 1000
+                if a.status != "排隊等待開遊戲（讓優先帳號先）"
+                    SetAccStatus(a, "排隊等待開遊戲（讓優先帳號先）")
+                return
+            }
             LaunchFor(a)
 
         case "launching":
             h := FindNewGameWindow(a)
             if h {
                 a.hwnd := h
+                try a.pid := WinGetPID("ahk_id " h)
                 Tag(a, true)
                 LastLaunchTick := A_TickCount      ; 先不放開，等這個帳號進遊戲按完 Home 才開下一個
                 a.state := "check"
@@ -1255,8 +1282,8 @@ IsUsableWindow(h) {
     try {
         if !(WinGetStyle("ahk_id " h) & 0x10000000)
             return false
-        if WinGetMinMax("ahk_id " h) = -1
-            WinRestore("ahk_id " h)
+        if WinGetMinMax("ahk_id " h) = -1      ; 縮小中的視窗也算（不要把它叫出來）
+            return true
         WinGetPos(, , &w, &hh, "ahk_id " h)
         return w >= 200 && hh >= 100
     }
@@ -1362,9 +1389,26 @@ FindNewGameWindow(a) {
     for h in WinGetList("ahk_exe " C("Game.ProcessName")) {
         if a.known.Has(h) || IsBound(h) || !IsMainWindow(h)
             continue
+        try pid := WinGetPID("ahk_id " h)
+        catch
+            continue
+        owned := false
+        for b in Accounts
+            if b != a && b.pid && b.pid = pid
+                owned := true
+        if owned
+            continue
         return h
     }
     return 0
+}
+
+PriorityWaiting(a) {
+    now := A_TickCount
+    for b in Accounts
+        if b != a && b.enabled && b.prio && b.state = "none" && now >= b.cooldownUntil
+            return true
+    return false
 }
 
 IsBound(h) {
@@ -1478,8 +1522,17 @@ CheckScreen(a) {
                 StartAutoHunt(a)
             } else if a.status != "✔ 掛機中"
                 SetAccStatus(a, "✔ 掛機中")
-        } else
+        } else {
             SetAccStatus(a, "畫面讀取中…")
+            if !a.waitDebug && now - a.lastKnown > 30000 {
+                a.waitDebug := true
+                try {
+                    WinGetClientPos(&dx, &dy, &dw, &dh, "ahk_id " hwnd)
+                    SaveScreenRegion(dx, dy, dw, dh, IMG_DIR "\debug_wait.png")
+                }
+                AccLog(a, "等了 30 秒還認不出畫面（不是同意書/登入/遊戲中），已存下 debug_wait.png")
+            }
+        }
     } else if !a.afk {
         PressAfk(a)    ; 沒有「遊戲中」截圖：不在登入/斷線畫面就當作已進遊戲
     }
@@ -2151,7 +2204,7 @@ LoadConfig() {
         u := C(s "Username")
         if u = ""
             continue
-        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY")))
+        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0)))
     }
     ; 舊版單帳號設定自動搬過來
     if Accounts.Length = 0 && C("Account.Username") != ""
@@ -2177,7 +2230,7 @@ SaveConfig() {
         enc := a.pass = "" ? "" : DpapiEncrypt(a.pass)
         txt .= "`r`n[Account" i "]`r`nName=" a.name "`r`nUsername=" a.user
             . "`r`nPassword=" (enc != "" ? "dpapi:" enc : a.pass)
-            . "`r`nEnabled=" a.enabled "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
+            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
     }
     try {
         fo := FileOpen(CFG_FILE, "w", "UTF-8")
