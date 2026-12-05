@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.2.2
+;@Ahk2Exe-SetVersion 1.2.3
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.2.2"
+global APP_VERSION := "1.2.3"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -1705,7 +1705,7 @@ EnableSoul(a) {
             state := "on"
             break
         }
-        if FileExist(off) && FindImageFile(a.hwnd, off, &fx, &fy) {
+        if FindSoulOff(a.hwnd, &fx, &fy, &off) {
             state := "off"
             break
         }
@@ -1740,12 +1740,25 @@ EnableSoul(a) {
             MoveMouseAway()
         }
         Sleep 1200
-        if (FileExist(on) && FindImageFile(a.hwnd, on, &fx, &fy)) || !FindImageFile(a.hwnd, off, &fx, &fy) {
+        dummy := ""
+        if (FileExist(on) && FindImageFile(a.hwnd, on, &fx, &fy)) || !FindSoulOff(a.hwnd, &fx, &fy, &dummy) {
             AccLog(a, "已開啟魂體轉換（on）" (useKey ? "，用 " sk : ""))
             return true
         }
     }
     AccLog(a, "按了魂體轉換但看起來還是 off，請檢查")
+    return false
+}
+
+; 魂體轉換 off 圖示有亮、暗兩種樣子，兩張都找找看
+FindSoulOff(hwnd, &fx, &fy, &which) {
+    for name in ["skill_soul_off", "skill_soul_off2"] {
+        f := ImgPath(name)
+        if FileExist(f) && FindImageFile(hwnd, f, &fx, &fy) {
+            which := f
+            return true
+        }
+    }
     return false
 }
 
