@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.1.4
+;@Ahk2Exe-SetVersion 1.1.5
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.1.4"
+global APP_VERSION := "1.1.5"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -1133,8 +1133,24 @@ Step(a) {
             Tag(a, true)
             AccLog(a, "遊戲換了新視窗，已重新對應")
         } else if !WinExist("ahk_id " a.hwnd) {
-            AccLog(a, "遊戲視窗不見了（斷線或閃退），準備重開")
-            ResetRuntime(a)
+            ; 先找找看有沒有別的視窗標題寫著這個帳號（避免重複登入把自己踢掉）
+            same := 0
+            for h in WinGetList("ahk_exe " C("Game.ProcessName")) {
+                t := ""
+                try t := WinGetTitle("ahk_id " h)
+                if !IsBound(h) && InStr(t, Tag(a)) {
+                    same := h
+                    break
+                }
+            }
+            if same {
+                a.hwnd := same
+                try a.pid := WinGetPID("ahk_id " same)
+                AccLog(a, "找到同名的遊戲視窗，直接認回，不重新登入")
+            } else {
+                AccLog(a, "遊戲視窗不見了（斷線或閃退），準備重開")
+                ResetRuntime(a)
+            }
         }
     }
 
@@ -1183,6 +1199,7 @@ Step(a) {
         case "check":
             ; 已在掛機且設定縮小：只確認視窗還在（斷線時視窗會直接消失），不把視窗叫出來
             if a.afk && N("AFK.Minimize", 1) = 1 && a.hwnd && WinExist("ahk_id " a.hwnd) {
+                Tag(a, true)              ; 確保標題上有【名稱】，程式重開時才認得回來
                 if a.status != "✔ 掛機中（已縮小）"
                     SetAccStatus(a, "✔ 掛機中（已縮小）")
                 return
@@ -1422,6 +1439,8 @@ IsMainWindow(h) {
     try {
         if !(WinGetStyle(h) & 0x10000000)
             return false
+        if WinGetMinMax(h) = -1      ; 縮小中的遊戲視窗也算（掛機中的帳號會被縮小）
+            return true
         WinGetPos(, , &w, &hh, h)
         return w >= 400 && hh >= 300
     }
@@ -1623,6 +1642,7 @@ PressAfk(a) {
     a.status := "✔ 掛機中"
     if N("AFK.Minimize", 1) = 1 {
         Sleep 1000
+        Tag(a, true)
         try WinMinimize("ahk_id " a.hwnd)
         AccLog(a, "已縮小遊戲視窗")
     }
