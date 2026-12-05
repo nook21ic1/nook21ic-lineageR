@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.1.8
+;@Ahk2Exe-SetVersion 1.1.9
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.1.8"
+global APP_VERSION := "1.1.9"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -89,6 +89,7 @@ global DEFAULTS := Map(
     "AFK.Minimize", "1",
     "AFK.Rekick", "1",
     "Timing.LoginSlot", "180",
+    "Timing.GameOpenWait", "60",
     "Maint.Enabled", "1",
     "Maint.Start", "18:10",
     "Maint.End", "18:20",
@@ -165,8 +166,11 @@ BuildGui() {
 
     t := G.Add("Text", "x30 y116 w110", "開啟後等待")
     e := Reg("Launcher.Wait", G.Add("Edit", "x145 y113 w55 Number"))
-    t2 := G.Add("Text", "x205 y116 w370 c808080", "秒，等登入器畫面出來再開始點")
-    LauncherCtrls.Push(t, e, t2)
+    t2 := G.Add("Text", "x205 y116 w140 c808080", "秒再開始點")
+    t3 := G.Add("Text", "x345 y116 w150", "點完沒開出遊戲等")
+    e3 := Reg("Timing.GameOpenWait", G.Add("Edit", "x495 y113 w45 Number"))
+    t4 := G.Add("Text", "x545 y116 w50 c808080", "秒重開")
+    LauncherCtrls.Push(t, e, t2, t3, e3, t4)
 
     t := G.Add("Text", "x30 y150 w570 c404040", "依序要點的按鈕：把畫面開到那一步 → 按「框選」→ 用滑鼠框住那顆按鈕（用不到的留空）")
     LauncherCtrls.Push(t)
@@ -1194,11 +1198,12 @@ Step(a) {
                 AccLog(a, "遊戲已開啟，讀取中…")
                 return
             }
-            if now - a.launchStart > 90000 {
-                AccLog(a, "等待遊戲視窗逾時，稍後重試")
+            if now - a.launchStart > N("Timing.GameOpenWait", 60) * 1000 {
+                AccLog(a, "點完登入器後 " N("Timing.GameOpenWait", 60) " 秒還沒開出遊戲，關掉登入器重新執行")
+                RestartLauncher()
                 LaunchingAcc := 0
                 a.state := "none"
-                a.nextCheck := now + 10000
+                a.nextCheck := now + 3000
                 return
             }
             a.nextCheck := now + 1000
@@ -1334,6 +1339,20 @@ WaitStepWindow(proc, ms) {
             return 0
         Wait(300)
     }
+}
+
+; 把登入器整個關掉（卡住時用），下次會重新執行 Login.exe
+RestartLauncher() {
+    lp := LauncherProc()
+    if lp = ""
+        return
+    loop 5 {
+        if !ProcessExist(lp)
+            break
+        try ProcessClose(lp)
+        Sleep 500
+    }
+    Log("已關閉登入器 " lp)
 }
 
 ; 開登入器（沒開的話）→ 依序點設定好的步驟（開始、選伺服器…）
