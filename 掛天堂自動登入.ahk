@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.2.3
+;@Ahk2Exe-SetVersion 1.2.4
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.2.3"
+global APP_VERSION := "1.2.4"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -125,6 +125,7 @@ BuildGui() {
     G := Gui("", APP)
     G.SetFont("s10", "Microsoft JhengHei UI")
     G.OnEvent("Close", OnClose)
+    G.OnEvent("Size", OnGuiSize)
 
     tab := G.Add("Tab3", "x10 y10 w600 h375", ["① 基本設定", "② 登入器", "③ 帳號清單", "④ 登入座標", "⑤ 畫面辨識", "⑥ 進階"])
 
@@ -276,7 +277,7 @@ BuildGui() {
     ; ---------------- ⑥ 進階 ----------------
     tab.UseTab(6)
     Reg("General.AutoStart", G.Add("Checkbox", "x30 y48", "開啟本程式時自動開始監控"), "check")
-    Reg("General.MinimizeOnStart", G.Add("Checkbox", "x30 y73", "開始監控時把這個視窗縮小"), "check")
+    Reg("General.MinimizeOnStart", G.Add("Checkbox", "x30 y73", "開始監控時收到系統列"), "check")
     Reg("Input.ForceEnglish", G.Add("Checkbox", "x320 y48", "打帳密前自動切成英文輸入"), "check")
     G.Add("Text", "x320 y76 w175", "登入卡住幾秒就強制關閉重登")
     Reg("Timing.LoginSlot", G.Add("Edit", "x500 y73 w55 Number"))
@@ -327,10 +328,12 @@ BuildGui() {
     LogBox := G.Add("Edit", "x10 y466 w600 h170 ReadOnly VScroll")
 
     A_TrayMenu.Delete()
-    A_TrayMenu.Add("顯示視窗", (*) => G.Show())
+    A_TrayMenu.Add("顯示視窗", (*) => ShowFromTray())
     A_TrayMenu.Add("停止監控", (*) => StopMonitor())
     A_TrayMenu.Add("結束", (*) => OnClose())
     A_TrayMenu.Default := "顯示視窗"
+    A_TrayMenu.ClickCount := 1          ; 點一下系統列圖示就打開
+    A_IconTip := APP
 }
 
 Reg(key, ctrl, kind := "edit") {
@@ -923,6 +926,27 @@ SaveClicked(*) {
     Log("設定已儲存")
 }
 
+; 視窗縮小 → 收到系統列（右下角時鐘旁）
+OnGuiSize(guiObj, minMax, w, h) {
+    if minMax = -1
+        HideToTray()
+}
+
+HideToTray() {
+    static told := false
+    G.Hide()
+    if !told {
+        told := true
+        TrayTip "程式在右下角系統列繼續執行，點圖示可以打開視窗。", APP
+    }
+}
+
+ShowFromTray() {
+    G.Show()
+    try WinRestore("ahk_id " G.Hwnd)
+    try WinActivate("ahk_id " G.Hwnd)
+}
+
 OnClose(*) {
     if Running && MsgBox("目前正在監控中，確定要結束程式嗎？`n（遊戲視窗不會被關掉）", APP, "YesNo Icon?") != "Yes"
         return true
@@ -1037,7 +1061,7 @@ StartMonitor() {
     BtnStart.Enabled := false, BtnStop.Enabled := true
     Log("▶ 開始監控")
     if N("General.MinimizeOnStart") = 1
-        G.Minimize()
+        HideToTray()
     SetTimer Tick, 1000
 }
 
