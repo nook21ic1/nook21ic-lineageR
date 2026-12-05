@@ -1,0 +1,2129 @@
+﻿; =====================================================================
+;  掛天堂 自動登入（多帳號多開・視窗介面版）
+;  需求：AutoHotkey v2.0 以上（https://www.autohotkey.com/）
+;  直接雙擊本檔案執行，設定都在視窗裡完成，會自動存到 settings.ini
+; =====================================================================
+#Requires AutoHotkey v2.0
+;@Ahk2Exe-SetName 掛天堂自動登入
+;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
+;@Ahk2Exe-SetVersion 1.1.0
+;@Ahk2Exe-UpdateManifest 1
+#SingleInstance Force
+Persistent
+
+if !A_IsAdmin {
+    try {
+        if A_IsCompiled
+            Run('*RunAs "' A_ScriptFullPath '" /restart')
+        else
+            Run('*RunAs "' A_AhkPath '" /restart "' A_ScriptFullPath '"')
+    }
+    ExitApp
+}
+
+; ---- 線上更新：新版程式下載完會用這個參數啟動，把自己複製蓋過舊版再重開 ----
+if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
+    target := A_Args[2]
+    loop 60 {
+        try {
+            FileCopy A_ScriptFullPath, target, 1
+            Run '"' target '"'
+            ExitApp
+        }
+        Sleep 500
+    }
+    MsgBox "更新失敗：沒辦法覆蓋舊的程式。`n" target "`n`n請關掉程式後再試一次。", "掛天堂自動登入", "Icon!"
+    ExitApp
+}
+
+CoordMode "Mouse", "Client"
+CoordMode "Pixel", "Client"
+
+global APP_VERSION := "1.1.0"
+global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
+global APP := "掛天堂 自動登入（多帳號）"
+global CFG_FILE := A_ScriptDir "\settings.ini"
+global IMG_DIR := A_ScriptDir "\img"
+global CFG := Map()
+CFG.CaseSense := false
+global Fields := [], ImgStatus := Map(), LauncherCtrls := [], TargetStatus := Map(), TargetLabel := Map()
+global Accounts := []
+global G := 0, LogBox := 0, StatusText := 0, BtnStart := 0, BtnStop := 0, LV := 0
+global ExeEdit := 0, GameProcEdit := 0, LauncherProcEdit := 0, UseLauncherCk := 0
+global Running := false, Busy := false, Refreshing := false, Testing := false
+global LaunchingAcc := 0, LastLaunchTick := 0, RR := 0, InMaintFlag := false
+
+global DEFAULTS := Map(
+    "General.AutoStart", "0",
+    "General.MinimizeOnStart", "1",
+    "Game.GameExe", "",
+    "Game.ProcessName", "",
+    "Game.UseLauncher", "0",
+    "Launcher.ProcessName", "",
+    "Launcher.Wait", "3",
+    "Launcher.Step1Wait", "3",
+    "Launcher.Step2Wait", "3",
+    "Launcher.Step3Wait", "2",
+    "Launcher.Step4Wait", "2",
+    "Launcher.Step5Wait", "2",
+    "AFK.Key", "Home",
+    "AFK.DelayBeforeKey", "2",
+    "Login.CharDoubleClick", "0",
+    "Login.MaxRetry", "5",
+    "Login.RetryCooldown", "120",
+    "Disconnect.KillClient", "0",
+    "Images.Variation", "40",
+    "Timing.CheckInterval", "5",
+    "Timing.LaunchGap", "5",
+    "Timing.LaunchWait", "20",
+    "Timing.AfterLoginWait", "8",
+    "Timing.AfterNoticeWait", "3",
+    "Timing.AfterCharSelectWait", "15",
+    "Timing.AfterDisconnectWait", "5",
+    "Timing.StuckTimeout", "300",
+    "Input.SendMode", "Event",
+    "Input.KeyDelay", "50",
+    "Input.ForceEnglish", "1",
+    "General.AutoUpdate", "1",
+    "Timing.LoginSlot", "180",
+    "Maint.Enabled", "1",
+    "Maint.Start", "18:10",
+    "Maint.End", "18:20",
+    "Maint.After", "3"
+)
+
+DirCreate IMG_DIR
+LoadConfig()
+BuildGui()
+CfgToGui()
+RefreshLV()
+RefreshImgStatus()
+ToggleLauncher()
+G.Show()
+Log("程式已開啟，共 " Accounts.Length " 個帳號")
+SetTimer CleanupUpdateFile, -3000
+if A_IsCompiled && N("General.AutoUpdate", 1) = 1
+    SetTimer () => CheckUpdate(true), -4000
+if N("General.AutoStart") = 1 && Validate() = ""
+    StartMonitor()
+
+; F12 緊急停止（不用也沒關係）
+$F12:: StopMonitor()
+
+; =====================================================================
+;  介面
+; =====================================================================
+BuildGui() {
+    global G, LogBox, StatusText, BtnStart, BtnStop, LV
+    global ExeEdit, GameProcEdit, LauncherProcEdit, UseLauncherCk
+
+    G := Gui("", APP)
+    G.SetFont("s10", "Microsoft JhengHei UI")
+    G.OnEvent("Close", OnClose)
+
+    tab := G.Add("Tab3", "x10 y10 w600 h375", ["① 基本設定", "② 登入器", "③ 帳號清單", "④ 登入座標", "⑤ 畫面辨識", "⑥ 進階"])
+
+    ; ---------------- ① 基本設定 ----------------
+    tab.UseTab(1)
+    G.Add("Text", "x30 y53 w120", "遊戲/登入器路徑")
+    ExeEdit := Reg("Game.GameExe", G.Add("Edit", "x155 y50 w340"))
+    G.Add("Button", "x505 y49 w85", "瀏覽…").OnEvent("Click", BrowseExe)
+    G.Add("Text", "x155 y78 w430 c808080", "有登入器的話選登入器，並到「② 登入器」設定要點的步驟")
+
+    G.Add("Text", "x30 y123 w120", "遊戲主程式名稱")
+    GameProcEdit := Reg("Game.ProcessName", G.Add("Edit", "x155 y120 w200"))
+    G.Add("Button", "x365 y119 w150", "從開著的程式選…").OnEvent("Click", PickProcess.Bind(GameProcEdit))
+    G.Add("Text", "x155 y148 w430 c808080", "真正的遊戲視窗，例如 Lineage.exe（不是登入器）")
+
+    G.Add("Text", "x30 y198 w120", "進遊戲後按")
+    keys := ["Home", "End", "Insert", "Delete", "PgUp", "PgDn"]
+    loop 12
+        keys.Push("F" A_Index)
+    Reg("AFK.Key", G.Add("DropDownList", "x155 y195 w100", keys), "ddl")
+    G.Add("Text", "x265 y198 w300 c808080", "← 啟動掛機＋補血的按鍵")
+    G.SetFont("s11 bold")
+    G.Add("Button", "x30 y245 w560 h50", "🧙 設定精靈：一步一步帶你設定（第一次用請按這裡）").OnEvent("Click", RunWizard)
+    G.SetFont("s10 norm")
+    G.Add("Text", "x30 y312 w150", "目前版本 v" APP_VERSION)
+    G.Add("Button", "x180 y307 w130", "🔄 檢查更新").OnEvent("Click", (*) => CheckUpdate(false))
+    Reg("General.AutoUpdate", G.Add("Checkbox", "x325 y312", "開啟程式時自動檢查更新"), "check")
+    G.Add("Text", "x30 y345 w560 c808080", "帳號密碼請到「③ 帳號清單」新增。")
+
+    ; ---------------- ② 登入器 ----------------
+    tab.UseTab(2)
+    UseLauncherCk := Reg("Game.UseLauncher", G.Add("Checkbox", "x30 y45", "開遊戲要先經過登入器（開始圖標、選伺服器…）← 要先勾這個，下面才能設定"), "check")
+    UseLauncherCk.OnEvent("Click", ToggleLauncher)
+
+    t := G.Add("Text", "x30 y81 w110", "登入器程式名")
+    LauncherProcEdit := Reg("Launcher.ProcessName", G.Add("Edit", "x145 y78 w200"))
+    b := G.Add("Button", "x355 y77 w150", "從開著的程式選…")
+    b.OnEvent("Click", PickProcess.Bind(LauncherProcEdit))
+    LauncherCtrls.Push(t, LauncherProcEdit, b)
+
+    t := G.Add("Text", "x30 y116 w110", "開啟後等待")
+    e := Reg("Launcher.Wait", G.Add("Edit", "x145 y113 w55 Number"))
+    t2 := G.Add("Text", "x205 y116 w370 c808080", "秒，等登入器畫面出來再開始點")
+    LauncherCtrls.Push(t, e, t2)
+
+    t := G.Add("Text", "x30 y150 w570 c404040", "依序要點的按鈕：把畫面開到那一步 → 按「框選」→ 用滑鼠框住那顆按鈕（用不到的留空）")
+    LauncherCtrls.Push(t)
+    G.SetFont("s9")
+    t := G.Add("Text", "x128 y172 w480 c808080", "X　　　 Y　　　　　　　　　　　　 在哪個程式　　　　　　　　　 點完等")
+    G.SetFont("s10")
+    LauncherCtrls.Push(t)
+    stepNames := ["1 開始", "2 選伺服器", "3（選填）", "4（選填）", "5（選填）"]
+    y := 192
+    for i, nm in stepNames {
+        k := "Launcher.Step" i
+        t := G.Add("Text", "x30 y" (y + 3) " w95", nm)
+        sx := Reg(k "X", G.Add("Edit", "x128 y" y " w50 Number"))
+        sy := Reg(k "Y", G.Add("Edit", "x182 y" y " w50 Number"))
+        sp := Reg(k "Proc", G.Add("Edit", "x342 y" y " w105 ReadOnly -TabStop"))
+        b1 := G.Add("Button", "x238 y" (y - 1) " w50", "框選")
+        b1.OnEvent("Click", PickLauncherStep.Bind(k, sx, sy, sp))
+        b2 := G.Add("Button", "x292 y" (y - 1) " w45", "清除")
+        b2.OnEvent("Click", ClearStep.Bind(k, sx, sy, sp))
+        dc := Reg(k "Double", G.Add("Checkbox", "x452 y" (y + 2) " w68", "點兩下"), "check")
+        sw := Reg(k "Wait", G.Add("Edit", "x522 y" y " w35 Number"))
+        t2 := G.Add("Text", "x561 y" (y + 3) " w25", "秒")
+        LauncherCtrls.Push(t, sx, sy, sp, b1, b2, dc, sw, t2)
+        y += 30
+    }
+    b := G.Add("Button", "x30 y345 w250", "▶ 測試登入器步驟（會真的開遊戲）")
+    b.OnEvent("Click", TestLauncher)
+    LauncherCtrls.Push(b)
+
+    ; ---------------- ③ 帳號清單 ----------------
+    tab.UseTab(3)
+    LV := G.Add("ListView", "x25 y45 w570 h250 Checked -Multi Grid", ["名稱", "帳號", "角色位置", "狀態"])
+    LV.OnEvent("ItemCheck", LVCheck)
+    LV.OnEvent("DoubleClick", EditSelected)
+    G.Add("Button", "x25 y303 w75", "＋ 新增").OnEvent("Click", (*) => EditAccount(0))
+    G.Add("Button", "x105 y303 w75", "修改").OnEvent("Click", EditSelected)
+    G.Add("Button", "x185 y303 w75", "刪除").OnEvent("Click", DeleteAccount)
+    G.Add("Button", "x300 y303 w140", "對選取的按掛機鍵").OnEvent("Click", AfkSelected)
+    G.Add("Button", "x445 y303 w150", "重開選取的帳號").OnEvent("Click", RestartSelected)
+    G.Add("Text", "x25 y340 w570 c808080", "打勾＝要掛的帳號，雙擊可修改。每個帳號會開一個遊戲視窗，`n視窗標題會加上【名稱】，程式重開後靠這個認回各自的視窗。")
+
+    ; ---------------- ④ 登入座標 ----------------
+    tab.UseTab(4)
+    G.Add("Text", "x30 y45 w570 c404040", "把遊戲開到該畫面 → 按「框選」→ 用滑鼠框住那顆按鈕（程式會用圖片找它）。空白＝改按括號內的鍵。`n所有帳號共用。多開時會用最上面那個遊戲視窗。")
+    rows := [
+        ["Login.Agree",     "同意書「同意」鈕（空白＝Enter）"],
+        ["Login.User",      "帳號輸入框"],
+        ["Login.Pass",      "密碼輸入框（空白＝Tab）"],
+        ["Login.LoginBtn",  "登入按鈕（空白＝Enter）"],
+        ["Login.Notice",    "公告/確認鈕（沒有就空白）"],
+        ["Login.Char",      "角色位置（空白＝預設角色）"],
+        ["Login.StartBtn",  "開始遊戲鈕（空白＝Enter）"],
+        ["Disconnect.OkBtn","斷線視窗確定（空白＝Enter）"]
+    ]
+    y := 88
+    for r in rows {
+        G.Add("Text", "x30 y" (y + 3) " w220", r[2])
+        ex := Reg(r[1] "X", G.Add("Edit", "x255 y" y " w55 Number"))
+        ey := Reg(r[1] "Y", G.Add("Edit", "x313 y" y " w55 Number"))
+        st := G.Add("Text", "x512 y" (y + 3) " w85", "")
+        TargetStatus[r[1]] := st
+        TargetLabel[r[1]] := r[2]
+        G.Add("Button", "x375 y" (y - 1) " w70", "框選").OnEvent("Click", PickTarget.Bind(r[1], ex, ey))
+        G.Add("Button", "x450 y" (y - 1) " w55", "清除").OnEvent("Click", ClearTarget.Bind(r[1], ex, ey))
+        y += 30
+    }
+    Reg("Login.CharDoubleClick", G.Add("Checkbox", "x30 y334", "角色要點兩下"), "check")
+    Reg("Disconnect.KillClient", G.Add("Checkbox", "x180 y334", "斷線時直接關掉那個視窗重開（最穩）"), "check")
+    G.Add("Text", "x30 y353 w570 c808080", "不同帳號角色位置不一樣的話，可以在帳號清單裡個別設定。")
+
+    ; ---------------- ⑤ 畫面辨識 ----------------
+    tab.UseTab(5)
+    G.Add("Text", "x30 y45 w570 c404040", "程式靠這幾張小截圖判斷每個視窗在哪個畫面。把遊戲開到該畫面，按「框選截圖」，`n在遊戲上拖曳框出一小塊「固定不會動」的地方（按鈕、文字、介面框），不要框到角色或動畫。")
+    imgs := [
+        ["agree",      "同意書（選填）",   "例：「天堂使用者同意書」那排橘色標題"],
+        ["login",      "登入畫面（必要）", "例：登入按鈕、帳號框旁的固定文字"],
+        ["disconnect", "斷線提示（選填）", "例：斷線視窗上的文字或按鈕"],
+        ["ingame",     "遊戲中（建議）",   "例：血條外框、小地圖框、快捷列"]
+    ]
+    y := 95
+    for it in imgs {
+        G.Add("Text", "x30 y" (y + 3) " w140", it[2])
+        st := G.Add("Text", "x170 y" (y + 3) " w110", "")
+        ImgStatus[it[1]] := st
+        G.Add("Button", "x285 y" y " w100", "框選截圖").OnEvent("Click", PickImage.Bind(it[1]))
+        G.Add("Button", "x390 y" y " w70", "查看").OnEvent("Click", ViewImage.Bind(it[1]))
+        G.Add("Button", "x465 y" y " w70", "刪除").OnEvent("Click", DeleteImage.Bind(it[1]))
+        G.Add("Text", "x50 y" (y + 29) " w480 c808080", it[3])
+        y += 54
+    }
+    G.Add("Text", "x30 y323 w110", "容許色差")
+    Reg("Images.Variation", G.Add("Edit", "x140 y320 w60 Number"))
+    G.Add("UpDown", "Range0-255")
+    G.Add("Text", "x210 y323 w130 c808080", "認不到就調高")
+    G.Add("Button", "x370 y318 w165", "🔍 測試辨識").OnEvent("Click", TestDetect)
+
+    ; ---------------- ⑥ 進階 ----------------
+    tab.UseTab(6)
+    Reg("General.AutoStart", G.Add("Checkbox", "x30 y48", "開啟本程式時自動開始監控"), "check")
+    Reg("General.MinimizeOnStart", G.Add("Checkbox", "x30 y73", "開始監控時把這個視窗縮小"), "check")
+    Reg("Input.ForceEnglish", G.Add("Checkbox", "x320 y48", "打帳密前自動切成英文輸入"), "check")
+    G.Add("Text", "x320 y76 w175", "一個帳號最多等幾秒才開下一個")
+    Reg("Timing.LoginSlot", G.Add("Edit", "x500 y73 w55 Number"))
+    adv := [
+        ["Timing.CheckInterval",       "每個帳號幾秒檢查一次"],
+        ["Timing.LaunchGap",           "每開一個遊戲間隔（秒）"],
+        ["Timing.LaunchWait",          "開遊戲後等待讀取（秒）"],
+        ["Timing.AfterLoginWait",      "送出帳密後等待（秒）"],
+        ["Timing.AfterNoticeWait",     "按公告後等待（秒）"],
+        ["Timing.AfterCharSelectWait", "選角後等進遊戲（秒）"],
+        ["Timing.AfterDisconnectWait", "斷線處理後等待（秒）"],
+        ["AFK.DelayBeforeKey",         "按掛機鍵前等待（秒）"],
+        ["Timing.StuckTimeout",        "卡住多久重開（秒,0=關）"],
+        ["Login.MaxRetry",             "連續登入失敗上限（次）"],
+        ["Login.RetryCooldown",        "失敗後休息（秒）"],
+        ["Input.KeyDelay",             "按鍵間隔（毫秒）"]
+    ]
+    for i, a in adv {
+        col := Mod(i - 1, 2), row := (i - 1) // 2
+        x := 30 + col * 290, yy := 105 + row * 33
+        G.Add("Text", "x" x " y" (yy + 3) " w190", a[2])
+        Reg(a[1], G.Add("Edit", "x" (x + 195) " y" yy " w60 Number"))
+    }
+    G.Add("Text", "x30 y" (105 + 6 * 33 + 3) " w190", "按鍵送法")
+    Reg("Input.SendMode", G.Add("DropDownList", "x225 y" (105 + 6 * 33) " w80", ["Event", "Input", "Play"]), "ddl")
+    Reg("Maint.Enabled", G.Add("Checkbox", "x30 y334 w160", "每天維護時間暫停："), "check")
+    Reg("Maint.Start", G.Add("Edit", "x192 y331 w55"))
+    G.Add("Text", "x252 y334 w20", "到")
+    Reg("Maint.End", G.Add("Edit", "x274 y331 w55"))
+    G.Add("Text", "x334 y334 w105", "，結束後再等")
+    Reg("Maint.After", G.Add("Edit", "x440 y331 w35 Number"))
+    G.Add("Text", "x480 y334 w110", "分鐘才重登")
+    G.Add("Text", "x30 y360 w570 c808080", "遊戲收不到按鍵或打字時，把「按鍵送法」換成 Input 或 Play 試試。")
+
+    ; ---------------- 下方控制區 ----------------
+    tab.UseTab()
+    G.SetFont("s11 bold")
+    StatusText := G.Add("Text", "x10 y393 w600 h24", "")
+    G.SetFont("s10 norm")
+    BtnStart := G.Add("Button", "x10 y423 w200 h34", "▶ 開始掛機監控")
+    BtnStart.OnEvent("Click", (*) => StartMonitor())
+    BtnStop := G.Add("Button", "x220 y423 w130 h34 Disabled", "■ 停止")
+    BtnStop.OnEvent("Click", (*) => StopMonitor())
+    G.Add("Button", "x360 y423 w120 h34", "💾 儲存設定").OnEvent("Click", SaveClicked)
+    G.Add("Button", "x490 y423 w120 h34", "📄 開啟紀錄").OnEvent("Click", (*) => FileExist(A_ScriptDir "\log.txt") ? Run(A_ScriptDir "\log.txt") : 0)
+    LogBox := G.Add("Edit", "x10 y466 w600 h170 ReadOnly VScroll")
+
+    A_TrayMenu.Delete()
+    A_TrayMenu.Add("顯示視窗", (*) => G.Show())
+    A_TrayMenu.Add("停止監控", (*) => StopMonitor())
+    A_TrayMenu.Add("結束", (*) => OnClose())
+    A_TrayMenu.Default := "顯示視窗"
+}
+
+Reg(key, ctrl, kind := "edit") {
+    Fields.Push({key: key, ctrl: ctrl, kind: kind})
+    return ctrl
+}
+
+CfgToGui() {
+    for f in Fields {
+        v := CFG.Has(f.key) ? CFG[f.key] : ""
+        switch f.kind {
+            case "check": f.ctrl.Value := (v = "1")
+            case "ddl":
+                try f.ctrl.Choose(v)
+                catch
+                    f.ctrl.Choose(1)
+            default: f.ctrl.Value := v
+        }
+    }
+}
+
+GuiToCfg() {
+    for f in Fields
+        CFG[f.key] := (f.kind = "ddl") ? f.ctrl.Text : String(f.ctrl.Value)
+}
+
+ToggleLauncher(*) {
+    for c in LauncherCtrls
+        c.Enabled := UseLauncherCk.Value
+}
+
+BrowseExe(*) {
+    f := FileSelect(1 | 32, , "選擇遊戲主程式或登入器（Login.exe 這種「應用程式」）", "程式或捷徑 (*.exe; *.lnk)")
+    if f = ""
+        return
+    f := FixExePath(f)
+    if f = "" {
+        MsgBox "請選擇「應用程式」(.exe) 或捷徑，不要選 .cfg、.dll 這類檔案。", APP, "Icon!"
+        return
+    }
+    ExeEdit.Value := f
+    if RegExMatch(f, "i)\.lnk$") {
+        try {
+            FileGetShortcut f, &tgt
+            f := tgt
+        }
+    }
+    SplitPath f, &name
+    if UseLauncherCk.Value
+        LauncherProcEdit.Value := name
+    else if GameProcEdit.Value = ""
+        GameProcEdit.Value := name
+}
+
+PickProcess(target, *) {
+    myPid := DllCall("GetCurrentProcessId")
+    seen := Map(), items := []
+    for hwnd in WinGetList() {
+        try {
+            if !(WinGetStyle(hwnd) & 0x10000000)   ; 只列看得到的視窗
+                continue
+            if WinGetPID(hwnd) = myPid
+                continue
+            p := WinGetProcessName(hwnd)
+            if seen.Has(p) || p = "explorer.exe" || p = "TextInputHost.exe" || p = "ApplicationFrameHost.exe"
+                continue
+            title := WinGetTitle(hwnd)
+            seen[p] := 1
+            items.Push(p "　｜　" (title = "" ? "（沒有標題）" : title))
+        }
+    }
+    dlg := Gui("+Owner" G.Hwnd " +ToolWindow", "選擇程式")
+    dlg.SetFont("s10", "Microsoft JhengHei UI")
+    dlg.Add("Text", "w460", "請先把遊戲（或登入器）打開，再從下面選它。`n清單裡找不到的話，按最下面的「直接點視窗」。")
+    lb := dlg.Add("ListBox", "w460 r14", items)
+    ok := dlg.Add("Button", "w100 Default", "確定")
+    byClick := dlg.Add("Button", "x+10 w250", "🖱 找不到？直接點視窗選")
+    Choose(*) {
+        if lb.Text = ""
+            return
+        target.Value := StrSplit(lb.Text, "　｜　")[1]
+        dlg.Destroy()
+    }
+    ClickPick(*) {
+        dlg.Hide()
+        G.Hide()
+        p := PickWindowProcess()
+        G.Show()
+        dlg.Destroy()
+        if p != "" {
+            target.Value := p
+            Log("已選取程式：" p)
+        }
+    }
+    ok.OnEvent("Click", Choose)
+    lb.OnEvent("DoubleClick", Choose)
+    byClick.OnEvent("Click", ClickPick)
+    dlg.Show()
+}
+
+; 讓使用者在螢幕上點一個視窗，回傳它的程式名稱（點擊不會真的按到那個視窗）
+PickWindowProcess() {
+    vx := SysGet(76), vy := SysGet(77), vw := SysGet(78), vh := SysGet(79)
+    ov := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale")
+    ov.BackColor := "000000"
+    ov.Show("x" vx " y" vy " w" vw " h" vh)
+    WinSetTransparent 40, "ahk_id " ov.Hwnd
+    CoordMode "Mouse", "Screen"
+    CoordMode "ToolTip", "Screen"
+    result := ""
+    loop {
+        MouseGetPos &mx, &my
+        ToolTip "請在「登入器 / 遊戲」視窗上點一下`n（按右鍵或 Esc 取消）", mx + 20, my + 20
+        if GetKeyState("Escape", "P") || GetKeyState("RButton", "P")
+            break
+        if GetKeyState("LButton", "P") {
+            KeyWait "LButton"
+            ov.Destroy()
+            ov := 0
+            Sleep 150
+            h := DllCall("WindowFromPoint", "int64", (my << 32) | (mx & 0xFFFFFFFF), "ptr")
+            root := h ? DllCall("GetAncestor", "ptr", h, "uint", 2, "ptr") : 0
+            try result := WinGetProcessName("ahk_id " root)
+            break
+        }
+        Sleep 20
+    }
+    ToolTip
+    if ov
+        ov.Destroy()
+    CoordMode "Mouse", "Client"
+    if result = ""
+        return ""
+    if MsgBox("你點的是：" result "`n`n要用這個嗎？", APP, "YesNo Icon?") != "Yes"
+        return ""
+    return result
+}
+
+; ---------------- 帳號清單 ----------------
+NewAcc(name, user, pass, enabled := 1, cx := "", cy := "") {
+    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy
+        , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
+        , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
+        , known: Map(), status: "", slotStart: 0}
+}
+
+ResetRuntime(a) {
+    global LaunchingAcc
+    if LaunchingAcc = a
+        LaunchingAcc := 0
+    a.hwnd := 0, a.state := "none", a.afk := false, a.attempts := 0
+    a.cooldownUntil := 0, a.nextCheck := 0, a.lastKnown := A_TickCount
+}
+
+RefreshLV() {
+    global Refreshing
+    Refreshing := true
+    LV.Delete()
+    for a in Accounts
+        LV.Add(a.enabled ? "Check" : "", a.name, a.user, CharText(a), a.status)
+    LV.ModifyCol(1, 120), LV.ModifyCol(2, 120), LV.ModifyCol(3, 80), LV.ModifyCol(4, 245)
+    Refreshing := false
+}
+
+CharText(a) => (a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用"
+
+LVCheck(ctrl, item, checked) {
+    if Refreshing || item < 1 || item > Accounts.Length
+        return
+    Accounts[item].enabled := checked ? 1 : 0
+    SaveConfig()
+}
+
+EditSelected(*) {
+    if idx := LV.GetNext()
+        EditAccount(idx)
+}
+
+EditAccount(idx) {
+    if Running && idx = 0 {
+        MsgBox "請先按「停止」再新增帳號。", APP, "Icon!"
+        return
+    }
+    if idx > Accounts.Length
+        return
+    src := idx ? Accounts[idx] : NewAcc("", "", "")
+    dlg := Gui("+Owner" G.Hwnd " +ToolWindow", idx ? "修改帳號" : "新增帳號")
+    dlg.SetFont("s10", "Microsoft JhengHei UI")
+    dlg.Add("Text", "x15 y18 w115", "名稱（自己看的）")
+    eName := dlg.Add("Edit", "x135 y15 w200", src.name)
+    dlg.Add("Text", "x15 y53 w115", "帳號")
+    eUser := dlg.Add("Edit", "x135 y50 w200", src.user)
+    dlg.Add("Text", "x15 y88 w115", "密碼")
+    ePass := dlg.Add("Edit", "x135 y85 w200 Password", src.pass)
+    dlg.Add("Text", "x15 y123 w115", "角色位置 X / Y")
+    eCX := dlg.Add("Edit", "x135 y120 w60 Number", src.charX)
+    eCY := dlg.Add("Edit", "x200 y120 w60 Number", src.charY)
+    dlg.Add("Text", "x135 y148 w220 c808080", "空白＝用「④ 登入座標」的共用設定")
+    ok := dlg.Add("Button", "x135 y180 w95 Default", "確定")
+    cancel := dlg.Add("Button", "x240 y180 w95", "取消")
+
+    SaveIt(*) {
+        n := Trim(eName.Value), u := Trim(eUser.Value), p := ePass.Value
+        if n = ""
+            n := u
+        if u = "" || p = "" {
+            MsgBox "帳號和密碼都要填。", APP, "Icon!"
+            return
+        }
+        if InStr(n, "【") || InStr(n, "】") {
+            MsgBox "名稱不能有【】符號。", APP, "Icon!"
+            return
+        }
+        for i, b in Accounts {
+            if i != idx && b.name = n {
+                MsgBox "名稱「" n "」已經有了，請換一個。", APP, "Icon!"
+                return
+            }
+        }
+        if idx {
+            src.name := n, src.user := u, src.pass := p, src.charX := eCX.Value, src.charY := eCY.Value
+        } else
+            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value))
+        RefreshLV()
+        GuiToCfg()
+        SaveConfig()
+        dlg.Destroy()
+    }
+    ok.OnEvent("Click", SaveIt)
+    cancel.OnEvent("Click", (*) => dlg.Destroy())
+    dlg.Show()
+}
+
+DeleteAccount(*) {
+    idx := LV.GetNext()
+    if !idx
+        return
+    if Running {
+        MsgBox "請先按「停止」再刪除帳號。", APP, "Icon!"
+        return
+    }
+    if MsgBox("確定刪除帳號「" Accounts[idx].name "」？", APP, "YesNo Icon?") = "Yes" {
+        Accounts.RemoveAt(idx)
+        RefreshLV()
+        GuiToCfg()
+        SaveConfig()
+    }
+}
+
+AfkSelected(*) {
+    idx := LV.GetNext()
+    if !idx
+        return
+    a := Accounts[idx]
+    GuiToCfg()
+    if !FindAccWindow(a) {
+        MsgBox "找不到「" a.name "」的遊戲視窗。", APP, "Icon!"
+        return
+    }
+    PressAfk(a)
+}
+
+RestartSelected(*) {
+    idx := LV.GetNext()
+    if !idx
+        return
+    a := Accounts[idx]
+    GuiToCfg()
+    if MsgBox("要關掉「" a.name "」的遊戲視窗並重新登入嗎？", APP, "YesNo Icon?") != "Yes"
+        return
+    if FindAccWindow(a)
+        KillAcc(a)
+    else
+        ResetRuntime(a)
+    if !Running
+        MsgBox "已關閉。按「開始掛機監控」後會重新登入。", APP
+}
+
+FindAccWindow(a) {
+    if a.hwnd && WinExist("ahk_id " a.hwnd)
+        return a.hwnd
+    p := C("Game.ProcessName")
+    if p = ""
+        return 0
+    for h in WinGetList("ahk_exe " p) {
+        try {
+            if InStr(WinGetTitle(h), Tag(a)) {
+                a.hwnd := h
+                return h
+            }
+        }
+    }
+    return 0
+}
+
+; ---------------- 座標 / 截圖 / 測試 ----------------
+; ---- 按鈕圖片：框選一顆按鈕 → 存成小圖＋記下中心座標（找不到圖時的備用） ----
+TargetImg(prefix) => IMG_DIR "\btn_" StrReplace(prefix, ".", "_") ".png"
+
+PickLauncherStep(k, sx, sy, sp, *) {
+    if Running {
+        MsgBox "請先按「停止」再框選。", APP, "Icon!"
+        return
+    }
+    G.Hide()
+    r := CaptureTargetAny(TargetImg(k))
+    G.Show()
+    if !r
+        return
+    sx.Value := r.x, sy.Value := r.y, sp.Value := r.proc
+    Log("已框選登入器按鈕：" r.proc "（中心 X=" r.x " Y=" r.y "）")
+}
+
+ClearStep(k, sx, sy, sp, *) {
+    sx.Value := "", sy.Value := "", sp.Value := ""
+    try FileDelete TargetImg(k)
+}
+
+PickTarget(prefix, ex, ey, *) {
+    if Running {
+        MsgBox "請先按「停止」再框選。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    hwnd := AnyGameWindow()
+    if !hwnd {
+        MsgBox "找不到遊戲視窗。`n請先把遊戲開到那個畫面，並確認「① 基本設定」裡的遊戲主程式名稱正確。", APP, "Icon!"
+        return
+    }
+    G.Hide()
+    ActivateGame(hwnd)
+    WinGetClientPos(&cx, &cy, &cw, &ch, hwnd)
+    r := DragSelect(cx, cy, cw, ch, "用滑鼠框住要點的按鈕（框剛好包住按鈕就好）")
+    ok := r && SaveScreenRegion(r.x, r.y, r.w, r.h, TargetImg(prefix))
+    G.Show()
+    if ok {
+        ex.Value := r.x - cx + r.w // 2, ey.Value := r.y - cy + r.h // 2
+        Log("已框選按鈕（中心 X=" ex.Value " Y=" ey.Value "）")
+    }
+    RefreshImgStatus()
+}
+
+ClearTarget(prefix, ex, ey, *) {
+    ex.Value := "", ey.Value := ""
+    try FileDelete TargetImg(prefix)
+    RefreshImgStatus()
+}
+
+; 全螢幕框選：回傳 {x, y（框中心在該視窗內的座標）, proc}，並把框起來的畫面存成 file
+CaptureTargetAny(file) {
+    vx := SysGet(76), vy := SysGet(77), vw := SysGet(78), vh := SysGet(79)
+    r := DragSelect(vx, vy, vw, vh, "用滑鼠框住要點的按鈕（框剛好包住按鈕就好）")
+    if !r
+        return ""
+    mx := r.x + r.w // 2, my := r.y + r.h // 2
+    h := DllCall("WindowFromPoint", "int64", (my << 32) | (mx & 0xFFFFFFFF), "ptr")
+    root := h ? DllCall("GetAncestor", "ptr", h, "uint", 2, "ptr") : 0
+    if !root
+        return ""
+    try proc := WinGetProcessName("ahk_id " root)
+    catch
+        return ""
+    WinGetClientPos(&cx, &cy, &cw, &ch, "ahk_id " root)
+    l := Max(r.x, cx), t := Max(r.y, cy), rr := Min(r.x + r.w, cx + cw), bb := Min(r.y + r.h, cy + ch)
+    if rr - l < 6 || bb - t < 6
+        return ""
+    if !SaveScreenRegion(l, t, rr - l, bb - t, file)
+        return ""
+    return {x: mx - cx, y: my - cy, proc: proc}
+}
+
+; 在 (x,y,w,h) 範圍蓋上遮罩讓使用者拖曳框選；回傳螢幕座標 {x,y,w,h} 或 ""
+DragSelect(x, y, w, h, tip) {
+    ov := MakeOverlay(x, y, w, h)
+    sel := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale +E0x20")
+    sel.BackColor := "FF3030"
+    CoordMode "ToolTip", "Screen"
+    CoordMode "Mouse", "Screen"
+    r := ""
+    loop {
+        MouseGetPos &mx, &my
+        ToolTip tip "`n（按右鍵或 Esc 取消）", mx + 20, my + 20
+        if GetKeyState("Escape", "P") || GetKeyState("RButton", "P")
+            break
+        if GetKeyState("LButton", "P") {
+            MouseGetPos &x1, &y1
+            shown := false
+            while GetKeyState("LButton", "P") {
+                MouseGetPos &x2, &y2
+                ww := Abs(x2 - x1), hh := Abs(y2 - y1)
+                if ww > 2 && hh > 2 {
+                    if !shown {
+                        sel.Show("NA x" Min(x1, x2) " y" Min(y1, y2) " w" ww " h" hh)
+                        WinSetTransparent 120, "ahk_id " sel.Hwnd
+                        shown := true
+                    } else
+                        sel.Move(Min(x1, x2), Min(y1, y2), ww, hh)
+                }
+                Sleep 15
+            }
+            MouseGetPos &x2, &y2
+            l := Max(Min(x1, x2), x), t := Max(Min(y1, y2), y)
+            rr := Min(Max(x1, x2), x + w), bb := Min(Max(y1, y2), y + h)
+            if rr - l >= 6 && bb - t >= 6
+                r := {x: l, y: t, w: rr - l, h: bb - t}
+            break
+        }
+        Sleep 15
+    }
+    ToolTip
+    sel.Destroy()
+    ov.Destroy()
+    CoordMode "Mouse", "Client"
+    if r
+        Sleep 300          ; 等遮罩消失再截圖
+    return r
+}
+
+; 全螢幕遮罩，讓使用者點一個位置；回傳 {x, y（該視窗內座標）, proc（視窗所屬程式）}
+PickPointAnyWindow() {
+    vx := SysGet(76), vy := SysGet(77), vw := SysGet(78), vh := SysGet(79)
+    ov := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale")
+    ov.BackColor := "000000"
+    ov.Show("x" vx " y" vy " w" vw " h" vh)
+    WinSetTransparent 40, "ahk_id " ov.Hwnd
+    CoordMode "Mouse", "Screen"
+    CoordMode "ToolTip", "Screen"
+    res := ""
+    loop {
+        MouseGetPos &mx, &my
+        ToolTip "在要點的按鈕上按一下滑鼠左鍵`n（按右鍵或 Esc 取消）", mx + 20, my + 20
+        if GetKeyState("Escape", "P") || GetKeyState("RButton", "P")
+            break
+        if GetKeyState("LButton", "P") {
+            KeyWait "LButton"
+            ov.Destroy()
+            ov := 0
+            Sleep 150
+            h := DllCall("WindowFromPoint", "int64", (my << 32) | (mx & 0xFFFFFFFF), "ptr")
+            root := h ? DllCall("GetAncestor", "ptr", h, "uint", 2, "ptr") : 0
+            if root {
+                pt := Buffer(8)
+                NumPut("int", mx, pt, 0)
+                NumPut("int", my, pt, 4)
+                DllCall("ScreenToClient", "ptr", root, "ptr", pt)
+                try res := {x: NumGet(pt, 0, "int"), y: NumGet(pt, 4, "int"), proc: WinGetProcessName("ahk_id " root)}
+            }
+            break
+        }
+        Sleep 20
+    }
+    ToolTip
+    if ov
+        ov.Destroy()
+    CoordMode "Mouse", "Client"
+    return res
+}
+
+PickCoord(ex, ey, which, *) {
+    if Running {
+        MsgBox "請先按「停止」再抓座標。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    if which = "launcher" {
+        p := C("Launcher.ProcessName")
+        hwnd := p = "" ? 0 : WinExist("ahk_exe " p)
+        what := "登入器"
+    } else {
+        hwnd := AnyGameWindow()
+        what := "遊戲"
+    }
+    if !hwnd {
+        MsgBox "找不到" what "視窗。`n請先把" what "打開到那個畫面，並確認「① 基本設定」裡的程式名稱正確。", APP, "Icon!"
+        return
+    }
+    G.Hide()
+    pt := PickPoint(hwnd)
+    G.Show()
+    if pt {
+        ex.Value := pt.x, ey.Value := pt.y
+        Log("已抓取座標 X=" pt.x " Y=" pt.y)
+    }
+}
+
+ClearCoord(ex, ey, *) {
+    ex.Value := "", ey.Value := ""
+}
+
+PickImage(name, *) {
+    if Running {
+        MsgBox "請先按「停止」再截圖。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    hwnd := AnyGameWindow()
+    if !hwnd {
+        MsgBox "找不到遊戲視窗。`n請先把遊戲打開到那個畫面，並確認「① 基本設定」裡的遊戲主程式名稱正確。", APP, "Icon!"
+        return
+    }
+    G.Hide()
+    ok := CaptureRect(hwnd, ImgPath(name))
+    G.Show()
+    RefreshImgStatus()
+    Log(ok ? "已儲存截圖 " name ".png" : "已取消截圖")
+}
+
+ViewImage(name, *) {
+    if FileExist(ImgPath(name))
+        Run ImgPath(name)
+    else
+        MsgBox "還沒有這張截圖。", APP
+}
+
+DeleteImage(name, *) {
+    if !FileExist(ImgPath(name))
+        return
+    if MsgBox("確定刪除這張截圖？", APP, "YesNo Icon?") = "Yes" {
+        FileDelete ImgPath(name)
+        RefreshImgStatus()
+    }
+}
+
+RefreshImgStatus() {
+    for prefix, st in TargetStatus {
+        if FileExist(TargetImg(prefix)) {
+            st.Value := "🖼 圖片"
+            st.SetFont("c008000")
+        } else {
+            st.Value := ""
+        }
+    }
+    for name, st in ImgStatus {
+        if FileExist(ImgPath(name)) {
+            st.Value := "✔ 已截圖"
+            st.SetFont("c008000")
+        } else {
+            st.Value := "✘ 尚未截圖"
+            st.SetFont("cC00000")
+        }
+    }
+}
+
+TestDetect(*) {
+    if Running {
+        MsgBox "請先按「停止」再測試。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    hwnd := AnyGameWindow()
+    if !hwnd {
+        MsgBox "找不到遊戲視窗，請先打開遊戲。", APP, "Icon!"
+        return
+    }
+    G.Hide()
+    ActivateGame(hwnd)
+    Sleep 400
+    res := "", fx := 0, fy := 0
+    for it in [["agree", "同意書"], ["login", "登入畫面"], ["disconnect", "斷線提示"], ["ingame", "遊戲中"]] {
+        if !FileExist(ImgPath(it[1])) {
+            res .= "・" it[2] "：（沒有截圖）`n"
+            continue
+        }
+        res .= "・" it[2] "：" (FindImage(hwnd, it[1], &fx, &fy) ? "✔ 找到了（位置 " fx ", " fy "）" : "✘ 目前畫面上沒有") "`n"
+    }
+    btns := ""
+    for prefix, st in TargetStatus {
+        f := TargetImg(prefix)
+        if FileExist(f)
+            btns .= "・" RegExReplace(TargetLabel[prefix], "（.*") "：" (FindImageFile(hwnd, f, &fx, &fy) ? "✔ 找到" : "✘ 目前畫面上沒有") "`n"
+    }
+    if btns != ""
+        res .= "`n" btns
+    G.Show()
+    MsgBox "最上面那個遊戲視窗的辨識結果：`n`n" res "`n正常情況：只有「遊戲現在所在的畫面」會顯示找到。`n應該找到卻沒找到 → 調高容許色差，或重新截圖。", APP
+}
+
+SaveClicked(*) {
+    GuiToCfg()
+    SaveConfig()
+    Log("設定已儲存")
+}
+
+OnClose(*) {
+    if Running && MsgBox("目前正在監控中，確定要結束程式嗎？`n（遊戲視窗不會被關掉）", APP, "YesNo Icon?") != "Yes"
+        return true
+    GuiToCfg()
+    SaveConfig()
+    ExitApp
+}
+
+; ---------------- 狀態 / 紀錄 ----------------
+SetStatus(msg) {
+    if !StatusText
+        return
+    if Running {
+        on := 0, tot := 0
+        for a in Accounts {
+            if a.enabled {
+                tot++
+                if a.afk
+                    on++
+            }
+        }
+        StatusText.Value := "● 監控中（掛機中 " on " / " tot "）｜ " msg
+        StatusText.SetFont("c008000")
+    } else {
+        StatusText.Value := "○ 已停止 ｜ " msg
+        StatusText.SetFont("c606060")
+    }
+}
+
+Log(msg) {
+    line := FormatTime(, "MM/dd HH:mm:ss") "  " msg
+    try FileAppend(FormatTime(, "yyyy/") line "`n", A_ScriptDir "\log.txt", "UTF-8")
+    if LogBox {
+        t := LogBox.Value
+        if StrLen(t) > 20000
+            t := SubStr(t, -15000)
+        LogBox.Value := t (t = "" ? "" : "`r`n") line
+        SendMessage 0x115, 7, 0, LogBox
+    }
+    SetStatus(msg)
+}
+
+SetAccStatus(a, s) {
+    a.status := s
+    for i, b in Accounts {
+        if b = a {
+            LV.Modify(i, "Col4", s)
+            break
+        }
+    }
+}
+
+AccLog(a, msg) {
+    Log("[" a.name "] " msg)
+    SetAccStatus(a, msg)
+}
+
+; =====================================================================
+;  監控主流程（每秒處理一個到期的帳號，輪流進行）
+; =====================================================================
+StartMonitor() {
+    global Running, LaunchingAcc, LastLaunchTick, RR
+    if Running
+        return
+    GuiToCfg()
+    SaveConfig()
+    errs := Validate()
+    if errs != "" {
+        MsgBox "還有設定沒完成：`n`n" errs, APP, "Icon!"
+        return
+    }
+    for a in Accounts
+        ResetRuntime(a)
+    LaunchingAcc := 0, LastLaunchTick := 0, RR := 0
+
+    ; 依視窗標題的【名稱】認回已經開著的視窗
+    unknown := []
+    for h in WinGetList("ahk_exe " C("Game.ProcessName")) {
+        if !IsMainWindow(h)
+            continue
+        t := WinGetTitle(h), matched := false
+        for a in Accounts {
+            if !a.hwnd && InStr(t, Tag(a)) {
+                a.hwnd := h, a.state := "check", a.afk := true
+                matched := true
+                break
+            }
+        }
+        if !matched
+            unknown.Push(h)
+    }
+    for a in Accounts
+        if a.hwnd && a.enabled
+            AccLog(a, "已認回原本的視窗（當作已在掛機）")
+    if unknown.Length {
+        r := MsgBox("發現 " unknown.Length " 個遊戲視窗不屬於任何帳號（可能是手動開的）。`n`n"
+            . "是：把它們關掉，讓程式幫每個帳號重新登入（避免重複登入被踢）`n"
+            . "否：不動它們，程式另外開新視窗", APP, "YesNoCancel Icon?")
+        if r = "Cancel"
+            return
+        if r = "Yes" {
+            for h in unknown
+                try ProcessClose(WinGetPID(h))
+            Sleep 2000
+        }
+    }
+
+    Running := true
+    SetKeyDelay N("Input.KeyDelay", 50), 30
+    SetKeyDelay N("Input.KeyDelay", 50), 30, "Play"
+    BtnStart.Enabled := false, BtnStop.Enabled := true
+    Log("▶ 開始監控")
+    if N("General.MinimizeOnStart") = 1
+        G.Minimize()
+    SetTimer Tick, 1000
+}
+
+StopMonitor() {
+    global Running, LaunchingAcc
+    if !Running
+        return
+    Running := false
+    LaunchingAcc := 0
+    SetTimer Tick, 0
+    BtnStart.Enabled := true, BtnStop.Enabled := false
+    Log("■ 已停止監控")
+}
+
+Validate() {
+    e := ""
+    exe := C("Game.GameExe")
+    if exe = "" || !FileExist(exe)
+        e .= "・① 基本設定：還沒選遊戲/登入器路徑`n"
+    else if FixExePath(exe) = ""
+        e .= "・① 基本設定：路徑指到的不是程式（" exe "），請重新選 Login.exe 這種「應用程式」`n"
+    else if FixExePath(exe) != exe {
+        CFG["Game.GameExe"] := FixExePath(exe)
+        ExeEdit.Value := CFG["Game.GameExe"]
+    }
+    if C("Game.ProcessName") = ""
+        e .= "・① 基本設定：遊戲主程式名稱沒填`n"
+    if N("Game.UseLauncher") = 1 && C("Launcher.ProcessName") = ""
+        e .= "・② 登入器：登入器程式名沒填`n"
+    cnt := 0
+    for a in Accounts
+        cnt += a.enabled ? 1 : 0
+    if cnt = 0
+        e .= "・③ 帳號清單：沒有任何打勾的帳號`n"
+    if !FileExist(ImgPath("login"))
+        e .= "・⑤ 畫面辨識：還沒截「登入畫面」`n"
+    return e
+}
+
+Tick() {
+    global Busy, RR, InMaintFlag, LaunchingAcc
+    if Busy || !Running || Accounts.Length = 0
+        return
+    if InMaint() {
+        if !InMaintFlag {
+            InMaintFlag := true
+            LaunchingAcc := 0
+            Log("進入伺服器維護時間（" C("Maint.Start") "～" C("Maint.End") "），暫停自動登入")
+        }
+        SetStatus("伺服器維護中，結束後自動重新登入")
+        return
+    }
+    if InMaintFlag {
+        InMaintFlag := false
+        for a in Accounts {
+            a.attempts := 0, a.cooldownUntil := 0, a.nextCheck := 0
+            if a.state = "launching"
+                a.state := "none"
+        }
+        Log("維護時間結束，開始重新登入所有帳號")
+    }
+    if LaunchingAcc && A_TickCount - LaunchingAcc.slotStart > N("Timing.LoginSlot", 180) * 1000 {
+        Log("[" LaunchingAcc.name "] 超過 " N("Timing.LoginSlot", 180) " 秒還沒登入完成，先開下一個帳號")
+        LaunchingAcc := 0
+    }
+    if WinActive("ahk_id " G.Hwnd) && A_TimeIdlePhysical < 15000 {
+        SetStatus("你正在操作設定視窗，暫不切換遊戲")
+        return
+    }
+    Busy := true
+    try {
+        cnt := Accounts.Length
+        loop cnt {
+            RR := Mod(RR, cnt) + 1
+            a := Accounts[RR]
+            if !a.enabled || A_TickCount < a.nextCheck
+                continue
+            Step(a)
+            break
+        }
+    } catch as e {
+        if e.Message != "STOPPED"
+            Log("錯誤：" e.Message)
+    } finally {
+        Busy := false
+    }
+}
+
+Step(a) {
+    global LaunchingAcc, LastLaunchTick
+    now := A_TickCount
+    a.nextCheck := now + Max(1, N("Timing.CheckInterval", 5)) * 1000
+
+    ; 視窗不見了 → 斷線/閃退
+    if a.hwnd && !WinExist("ahk_id " a.hwnd) {
+        AccLog(a, "遊戲視窗不見了（斷線或閃退），準備重開")
+        ResetRuntime(a)
+    }
+
+    switch a.state {
+        case "none":
+            if LaunchingAcc || (LastLaunchTick && now - LastLaunchTick < N("Timing.LaunchGap", 5) * 1000) {
+                a.nextCheck := now + 1000
+                if a.status != "排隊等待開遊戲"
+                    SetAccStatus(a, "排隊等待開遊戲")
+                return
+            }
+            LaunchFor(a)
+
+        case "launching":
+            h := FindNewGameWindow(a)
+            if h {
+                a.hwnd := h
+                Tag(a, true)
+                LastLaunchTick := A_TickCount      ; 先不放開，等這個帳號進遊戲按完 Home 才開下一個
+                a.state := "check"
+                a.nextCheck := now + N("Timing.LaunchWait", 20) * 1000
+                a.lastKnown := a.nextCheck
+                AccLog(a, "遊戲已開啟，讀取中…")
+                return
+            }
+            if now - a.launchStart > 90000 {
+                AccLog(a, "等待遊戲視窗逾時，稍後重試")
+                LaunchingAcc := 0
+                a.state := "none"
+                a.nextCheck := now + 10000
+                return
+            }
+            a.nextCheck := now + 1000
+
+        case "afterLogin":
+            DoCharSelect(a)
+
+        case "check":
+            CheckScreen(a)
+    }
+}
+
+LaunchFor(a) {
+    global LaunchingAcc, LastLaunchTick
+    exe := C("Game.GameExe")
+    if !FileExist(exe) {
+        AccLog(a, "找不到執行檔：" exe)
+        a.nextCheck := A_TickCount + 30000
+        return
+    }
+    a.known := Map()
+    for h in WinGetList("ahk_exe " C("Game.ProcessName"))
+        a.known[h] := 1
+    a.state := "launching"
+    a.launchStart := A_TickCount
+    LaunchingAcc := a
+    a.slotStart := A_TickCount
+    LastLaunchTick := A_TickCount
+    AccLog(a, "開啟遊戲中…")
+    if LauncherProc() != "" {
+        if !OpenLauncherAndRunSteps() {
+            AccLog(a, "登入器沒有反應，稍後重試")
+            LaunchingAcc := 0
+            a.state := "none"
+            a.nextCheck := A_TickCount + 15000
+            return
+        }
+    } else {
+        SplitPath exe, , &dir
+        Run('"' FixExePath(exe) '"', dir)
+    }
+    a.launchStart := A_TickCount
+    a.nextCheck := A_TickCount + 1000
+}
+
+; 登入器的一步：在該程式的視窗裡等按鈕圖片出現（最多 waitMs）再點；等不到就用座標點
+; 回傳 "圖片辨識" / "座標" / ""（找不到視窗）
+LauncherClickStep(proc, k, cnt, waitMs) {
+    file := TargetImg(k)
+    end := A_TickCount + waitMs
+    fx := 0, fy := 0
+    loop {
+        h := WaitStepWindow(proc, 15000)
+        if !h
+            return ""
+        if FileExist(file) {
+            for hh in WinGetList("ahk_exe " proc) {     ; 每個視窗都找找看（選伺服器可能是另一個小視窗）
+                try {
+                    if IsBound(hh) || !IsUsableWindow(hh)
+                        continue
+                    WinActivate("ahk_id " hh)
+                    WinWaitActive("ahk_id " hh, , 2)
+                    MoveMouseAway()
+                    Sleep 150
+                    if FindImageFile(hh, file, &fx, &fy) {
+                        sz := ImgSize(file)
+                        Click((fx + sz.w // 2) " " (fy + sz.h // 2) " " cnt)
+                        Sleep 150
+                        MoveMouseAway()
+                        return "圖片辨識"
+                    }
+                }
+            }
+        }
+        if A_TickCount >= end
+            break
+        Wait(500)
+    }
+    ; 圖片沒找到 → 用框選時記下的座標，並把當時畫面存下來方便檢查
+    h := WaitStepWindow(proc, 1000)
+    if !h
+        return ""
+    WinActivate("ahk_id " h)
+    WinWaitActive("ahk_id " h, , 3)
+    Sleep 200
+    if FileExist(file) {
+        try {
+            WinGetClientPos(&dx, &dy, &dw, &dh, "ahk_id " h)
+            dbg := "debug_" StrReplace(k, ".", "_") ".png"
+            SaveScreenRegion(dx, dy, dw, dh, IMG_DIR "\" dbg)
+            Log("找不到按鈕圖片，已存下當時畫面 " dbg "（視窗 " dw "x" dh "，" (WinActive("ahk_id " h) ? "在最前面" : "不在最前面") "）")
+        }
+    }
+    if ClickAt(k, cnt)
+        return "座標"
+    return ""
+}
+
+; 視窗是否「看得見、大小正常」（排除背景殘留的小視窗）
+IsUsableWindow(h) {
+    try {
+        if !(WinGetStyle("ahk_id " h) & 0x10000000)
+            return false
+        if WinGetMinMax("ahk_id " h) = -1
+            WinRestore("ahk_id " h)
+        WinGetPos(, , &w, &hh, "ahk_id " h)
+        return w >= 200 && hh >= 100
+    }
+    return false
+}
+
+UsableWindowOf(proc) {
+    for h in WinGetList("ahk_exe " proc)
+        if !IsBound(h) && IsUsableWindow(h)
+            return h
+    return 0
+}
+
+; 等某個程式出現看得見的視窗（排除已經屬於帳號的遊戲視窗），回傳最上層那個
+WaitStepWindow(proc, ms) {
+    end := A_TickCount + ms
+    loop {
+        if h := UsableWindowOf(proc)
+            return h
+        if A_TickCount > end
+            return 0
+        Wait(300)
+    }
+}
+
+; 開登入器（沒開的話）→ 依序點設定好的步驟（開始、選伺服器…）
+OpenLauncherAndRunSteps() {
+    lp := LauncherProc()
+    if !UsableWindowOf(lp) {
+        exe := FixExePath(C("Game.GameExe"))
+        SplitPath exe, , &dir
+        Log("開啟登入器：" exe)
+        Run('"' exe '"', dir)
+        end := A_TickCount + 60000
+        while !UsableWindowOf(lp) {
+            if A_TickCount > end {
+                Log("等待登入器視窗逾時（確認「② 登入器」的程式名稱是否正確）")
+                return false
+            }
+            Wait(500)
+        }
+        Wait(N("Launcher.Wait", 3) * 1000)
+    } else
+        Log("登入器已經開著，直接點步驟")
+    did := 0
+    loop 5 {
+        k := "Launcher.Step" A_Index
+        x := N(k "X"), y := N(k "Y")
+        hasImg := FileExist(TargetImg(k))
+        if !hasImg && (x <= 0 || y <= 0)
+            continue
+        proc := C(k "Proc", lp)           ; 這一步的按鈕在哪個程式的視窗上
+        cnt := N(k "Double") = 1 ? 2 : 1
+        how := LauncherClickStep(proc, k, cnt, hasImg ? 30000 : 0)
+        if how = "" {
+            Log("第 " A_Index " 步：等不到 " proc " 的視窗")
+            return did > 0
+        }
+        did++
+        Log("登入器：已點第 " A_Index " 步（" how "）")
+        Wait(N(k "Wait", 2) * 1000)
+    }
+    if did = 0 {                          ; 沒設定任何步驟：按 Enter
+        h := WinExist("ahk_exe " lp)
+        WinActivate("ahk_id " h)
+        WinWaitActive("ahk_id " h, , 3)
+        PressKey("{Enter}")
+        Log("登入器：沒設定步驟，已按 Enter")
+    }
+    return true
+}
+
+TestLauncher(*) {
+    global Testing
+    if Running {
+        MsgBox "請先按「停止」再測試。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    if LauncherProc() = "" {
+        MsgBox "請先勾選「開遊戲要先經過登入器」並填好登入器程式名。", APP, "Icon!"
+        return
+    }
+    if !FileExist(C("Game.GameExe")) {
+        MsgBox "請先到「① 基本設定」選登入器路徑。", APP, "Icon!"
+        return
+    }
+    if MsgBox("會開啟登入器並依序點擊設定的步驟，可能會真的開一個遊戲視窗。`n要繼續嗎？", APP, "YesNo Icon?") != "Yes"
+        return
+    Testing := true
+    G.Hide()
+    try
+        ok := OpenLauncherAndRunSteps()
+    catch as e
+        ok := false
+    finally
+        Testing := false
+    G.Show()
+    MsgBox ok ? "步驟都點完了。請看遊戲有沒有開起來；沒有的話調整座標或「點完等幾秒」。" : "登入器沒有開起來，請確認路徑和程式名稱。", APP
+}
+
+FindNewGameWindow(a) {
+    for h in WinGetList("ahk_exe " C("Game.ProcessName")) {
+        if a.known.Has(h) || IsBound(h) || !IsMainWindow(h)
+            continue
+        return h
+    }
+    return 0
+}
+
+IsBound(h) {
+    for b in Accounts
+        if b.hwnd = h
+            return true
+    return false
+}
+
+IsMainWindow(h) {
+    try {
+        if !(WinGetStyle(h) & 0x10000000)
+            return false
+        WinGetPos(, , &w, &hh, h)
+        return w >= 400 && hh >= 300
+    }
+    return false
+}
+
+LauncherProc() => N("Game.UseLauncher") = 1 ? C("Launcher.ProcessName") : ""
+
+CheckScreen(a) {
+    hwnd := a.hwnd
+    if !hwnd
+        return
+    ActivateGame(hwnd)
+    Tag(a, true)
+    now := A_TickCount
+
+    if FindImage(hwnd, "disconnect") {
+        a.afk := false
+        AccLog(a, "偵測到斷線提示")
+        if N("Disconnect.KillClient") = 1 {
+            KillAcc(a)
+            return
+        }
+        if !ClickTarget("Disconnect.OkBtn", 1, 2000)
+            PressKey("{Enter}")
+        a.lastKnown := now
+        a.nextCheck := now + N("Timing.AfterDisconnectWait", 5) * 1000
+        return
+    }
+
+    if FindImage(hwnd, "agree") {
+        a.lastKnown := now
+        if !ClickTarget("Login.Agree", 1, 1000)
+            PressKey("{Enter}")
+        AccLog(a, "已按同意書的「同意」")
+        a.nextCheck := A_TickCount + 3000
+        return
+    }
+
+    if FindImage(hwnd, "login") {
+        a.afk := false
+        a.lastKnown := now
+        if now < a.cooldownUntil {
+            SetAccStatus(a, "登入失敗太多次，休息中…")
+            return
+        }
+        a.attempts++
+        AccLog(a, "登入畫面，第 " a.attempts " 次自動登入")
+        DoLoginCredentials(a)
+        if a.attempts >= N("Login.MaxRetry", 5) {
+            cd := N("Login.RetryCooldown", 120)
+            a.cooldownUntil := A_TickCount + cd * 1000
+            a.attempts := 0
+            AccLog(a, "連續登入失敗太多次，休息 " cd " 秒")
+        }
+        a.state := "afterLogin"
+        a.nextCheck := A_TickCount + N("Timing.AfterLoginWait", 8) * 1000
+        return
+    }
+
+    if FileExist(ImgPath("ingame")) {
+        if FindImage(hwnd, "ingame") {
+            a.lastKnown := now, a.attempts := 0
+            if !a.afk
+                PressAfk(a)
+            else if a.status != "✔ 掛機中"
+                SetAccStatus(a, "✔ 掛機中")
+            return
+        }
+        stuck := N("Timing.StuckTimeout", 300)
+        if stuck > 0 && now - a.lastKnown > stuck * 1000 {
+            AccLog(a, "超過 " stuck " 秒認不出畫面，判定卡住，重開")
+            KillAcc(a)
+            return
+        }
+        SetAccStatus(a, "畫面讀取中…")
+    } else if !a.afk {
+        PressAfk(a)    ; 沒有「遊戲中」截圖：不在登入/斷線畫面就當作已進遊戲
+    }
+}
+
+; 把遊戲視窗切成英文輸入（關掉中文輸入法、切到英文鍵盤）
+EnsureEnglish(hwnd) {
+    if N("Input.ForceEnglish", 1) != 1 || !hwnd
+        return
+    try {
+        imeWnd := DllCall("imm32\ImmGetDefaultIMEWnd", "ptr", hwnd, "ptr")
+        if imeWnd {
+            SendMessage(0x283, 0x002, 0, , "ahk_id " imeWnd)   ; WM_IME_CONTROL, IMC_SETCONVERSIONMODE = 英數
+            SendMessage(0x283, 0x006, 0, , "ahk_id " imeWnd)   ; IMC_SETOPENSTATUS = 關閉輸入法
+        }
+    }
+    try {
+        hkl := DllCall("LoadKeyboardLayout", "str", "00000409", "uint", 0, "ptr")   ; 英文(美國)鍵盤
+        if hkl
+            PostMessage(0x50, 0, hkl, , "ahk_id " hwnd)      ; WM_INPUTLANGCHANGEREQUEST
+    }
+    Sleep 300
+}
+
+DoLoginCredentials(a) {
+    d := 500, clear := "{End}{BS 20}"
+    EnsureEnglish(a.hwnd)
+    ClickTarget("Login.User", 1, 3000)
+    EnsureEnglish(a.hwnd)
+    Wait(d)
+    PressKey(clear)
+    TypeText(a.user)
+    Wait(d)
+    if !ClickTarget("Login.Pass", 1, 1000)
+        PressKey("{Tab}")
+    Wait(d)
+    PressKey(clear)
+    TypeText(a.pass)
+    Wait(d)
+    if !ClickTarget("Login.LoginBtn", 1, 1000)
+        PressKey("{Enter}")
+    AccLog(a, "已送出帳號密碼")
+}
+
+DoCharSelect(a) {
+    a.state := "check"
+    if !a.hwnd || !WinExist("ahk_id " a.hwnd)
+        return
+    ActivateGame(a.hwnd)
+    if FindImage(a.hwnd, "login") {      ; 還在登入畫面 = 登入失敗，交給下一輪重試
+        AccLog(a, "登入似乎沒成功，稍後重試")
+        a.nextCheck := A_TickCount + 3000
+        return
+    }
+    if ClickTarget("Login.Notice", 1, FileExist(TargetImg("Login.Notice")) ? 3000 : 0)
+        Wait(N("Timing.AfterNoticeWait", 3) * 1000)
+    cnt := N("Login.CharDoubleClick") = 1 ? 2 : 1
+    if IsNumber(a.charX) && IsNumber(a.charY) && a.charX > 0 && a.charY > 0 {
+        Click(a.charX " " a.charY " " cnt)
+        Sleep 150
+    } else
+        ClickTarget("Login.Char", cnt, 3000)
+    Wait(500)
+    if !ClickTarget("Login.StartBtn", 1, 3000)
+        PressKey("{Enter}")
+    a.nextCheck := A_TickCount + N("Timing.AfterCharSelectWait", 15) * 1000
+    a.lastKnown := a.nextCheck
+    AccLog(a, "已選角色，等待進入遊戲…")
+}
+
+PressAfk(a) {
+    global LaunchingAcc
+    if !a.hwnd || !WinExist("ahk_id " a.hwnd)
+        return
+    ActivateGame(a.hwnd)
+    Sleep N("AFK.DelayBeforeKey", 2) * 1000
+    key := C("AFK.Key", "Home")
+    PressKey("{" key "}")
+    if LaunchingAcc = a {
+        LaunchingAcc := 0
+        Log("[" a.name "] 已完成登入，可以開下一個帳號")
+    }
+    a.afk := true, a.attempts := 0
+    AccLog(a, "已按 " key "，掛機＋補血啟動")
+    a.status := "✔ 掛機中"
+}
+
+KillAcc(a) {
+    if a.hwnd
+        try ProcessClose(WinGetPID("ahk_id " a.hwnd))
+    ResetRuntime(a)
+    a.nextCheck := A_TickCount + 3000
+    AccLog(a, "已關閉遊戲視窗，稍後重開")
+}
+
+; 視窗標題加上【名稱】，用來認出是哪個帳號
+Tag(a, apply := false) {
+    tag := "【" a.name "】"
+    if apply && a.hwnd {
+        try {
+            t := WinGetTitle("ahk_id " a.hwnd)
+            if !InStr(t, tag)
+                WinSetTitle(t " " tag, "ahk_id " a.hwnd)
+        }
+    }
+    return tag
+}
+
+; =====================================================================
+;  抓座標 / 框選截圖
+; =====================================================================
+MakeOverlay(x, y, w, h) {
+    ov := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale")
+    ov.BackColor := "000000"
+    ov.Show("x" x " y" y " w" w " h" h)
+    WinSetTransparent 70, "ahk_id " ov.Hwnd
+    return ov
+}
+
+PickPoint(hwnd) {
+    ActivateGame(hwnd)
+    WinGetClientPos(&cx, &cy, &cw, &ch, hwnd)
+    ov := MakeOverlay(cx, cy, cw, ch)
+    CoordMode "ToolTip", "Screen"
+    CoordMode "Mouse", "Screen"
+    ToolTip "在要點擊的位置按一下滑鼠左鍵`n（按右鍵或 Esc 取消）", cx + 10, cy + 10
+    pt := ""
+    loop {
+        if GetKeyState("Escape", "P") || GetKeyState("RButton", "P")
+            break
+        if GetKeyState("LButton", "P") {
+            MouseGetPos &mx, &my
+            KeyWait "LButton"
+            if mx >= cx && my >= cy && mx < cx + cw && my < cy + ch
+                pt := {x: mx - cx, y: my - cy}
+            break
+        }
+        Sleep 15
+    }
+    ToolTip
+    ov.Destroy()
+    CoordMode "Mouse", "Client"
+    return pt
+}
+
+CaptureRect(hwnd, file) {
+    ActivateGame(hwnd)
+    WinGetClientPos(&cx, &cy, &cw, &ch, hwnd)
+    r := DragSelect(cx, cy, cw, ch, "按住滑鼠左鍵拖曳，框出一小塊「固定不變」的畫面")
+    if !r
+        return false
+    return SaveScreenRegion(r.x, r.y, r.w, r.h, file)
+}
+
+SaveScreenRegion(x, y, w, h, file) {
+    hdcScreen := DllCall("GetDC", "ptr", 0, "ptr")
+    hdcMem := DllCall("CreateCompatibleDC", "ptr", hdcScreen, "ptr")
+    hbm := DllCall("CreateCompatibleBitmap", "ptr", hdcScreen, "int", w, "int", h, "ptr")
+    obm := DllCall("SelectObject", "ptr", hdcMem, "ptr", hbm, "ptr")
+    DllCall("BitBlt", "ptr", hdcMem, "int", 0, "int", 0, "int", w, "int", h
+        , "ptr", hdcScreen, "int", x, "int", y, "uint", 0x00CC0020 | 0x40000000)
+    DllCall("SelectObject", "ptr", hdcMem, "ptr", obm)
+    DllCall("DeleteDC", "ptr", hdcMem)
+    DllCall("ReleaseDC", "ptr", 0, "ptr", hdcScreen)
+
+    DllCall("LoadLibrary", "str", "gdiplus", "ptr")
+    si := Buffer(24, 0)
+    NumPut("uint", 1, si)
+    token := 0, pBitmap := 0
+    DllCall("gdiplus\GdiplusStartup", "ptr*", &token, "ptr", si, "ptr", 0)
+    DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "ptr", hbm, "ptr", 0, "ptr*", &pBitmap)
+    clsid := Buffer(16)
+    DllCall("ole32\CLSIDFromString", "str", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "ptr", clsid)
+    ret := DllCall("gdiplus\GdipSaveImageToFile", "ptr", pBitmap, "wstr", file, "ptr", clsid, "ptr", 0)
+    DllCall("gdiplus\GdipDisposeImage", "ptr", pBitmap)
+    DllCall("gdiplus\GdiplusShutdown", "ptr", token)
+    DllCall("DeleteObject", "ptr", hbm)
+    return ret = 0
+}
+
+; =====================================================================
+;  共用工具
+; =====================================================================
+ImgPath(name) => IMG_DIR "\" name ".png"
+
+; ---------------- 線上更新 ----------------
+CheckUpdate(silent := true) {
+    tmp := A_Temp "\gtt_version.json"
+    try {
+        Download(UPDATE_BASE "version.json?t=" A_Now A_TickCount, tmp)
+        txt := FileRead(tmp, "UTF-8")
+    } catch {
+        if !silent
+            MsgBox "沒辦法連到更新伺服器，請確認網路後再試。", APP, "Icon!"
+        return
+    }
+    if !RegExMatch(txt, '"version"\s*:\s*"([\d.]+)"', &m) {
+        if !silent
+            MsgBox "更新資訊讀取失敗，請稍後再試。", APP, "Icon!"
+        return
+    }
+    remote := m[1]
+    if VerCompare(remote, APP_VERSION) <= 0 {
+        if !silent
+            MsgBox "目前已經是最新版本 v" APP_VERSION "。", APP, "Iconi"
+        return
+    }
+    notes := ""
+    if RegExMatch(txt, 's)"notes"\s*:\s*\[(.*?)\]', &n) {
+        pos := 1
+        while pos := RegExMatch(n[1], '"((?:[^"\\]|\\.)*)"', &q, pos) {
+            notes .= "・" q[1] "`n"
+            pos += q.Len
+        }
+    }
+    Log("發現新版本 v" remote)
+    if MsgBox("有新版本 v" remote "（目前 v" APP_VERSION "）`n`n" notes "`n要現在更新嗎？更新完程式會自動重新開啟，設定和帳號都會保留。", APP, "YesNo Iconi 262144") != "Yes"
+        return
+    DoUpdate(remote)
+}
+
+DoUpdate(remote) {
+    if !A_IsCompiled {
+        MsgBox "目前執行的是 .ahk 版本，請改用 .exe 才能自動更新。", APP, "Icon!"
+        return
+    }
+    newExe := A_ScriptDir "\update_new.exe"
+    try FileDelete newExe
+    SetStatus("下載新版本中…")
+    try Download(UPDATE_BASE "%E6%8E%9B%E5%A4%A9%E5%A0%82%E8%87%AA%E5%8B%95%E7%99%BB%E5%85%A5.exe?t=" A_Now A_TickCount, newExe)
+    catch {
+        MsgBox "下載新版本失敗，請稍後再試。", APP, "Icon!"
+        return
+    }
+    ok := false
+    try {
+        f := FileOpen(newExe, "r")
+        buf := Buffer(2)
+        f.RawRead(buf, 2)
+        f.Close()
+        ok := FileGetSize(newExe) > 300000 && NumGet(buf, 0, "UShort") = 0x5A4D   ; "MZ"
+    }
+    if !ok {
+        try FileDelete newExe
+        MsgBox "下載的檔案不完整，請稍後再試。", APP, "Icon!"
+        return
+    }
+    if Running
+        StopMonitor()
+    GuiToCfg()
+    SaveConfig()
+    Log("更新到 v" remote "，程式即將重新開啟")
+    Run '"' newExe '" /finishupdate "' A_ScriptFullPath '"'
+    ExitApp
+}
+
+CleanupUpdateFile() {
+    f := A_ScriptDir "\update_new.exe"
+    if A_IsCompiled && FileExist(f) && A_ScriptFullPath != f
+        try FileDelete f
+}
+
+; ---------------- 維護時間 ----------------
+InMaint() {
+    if N("Maint.Enabled") != 1
+        return false
+    s := ParseHM(C("Maint.Start", "18:10")), e := ParseHM(C("Maint.End", "18:20"))
+    if s < 0 || e < 0
+        return false
+    e += N("Maint.After", 3)
+    if e < s
+        e += 1440
+    now := A_Hour * 60 + A_Min
+    return (now >= s && now < e) || (now + 1440 >= s && now + 1440 < e)
+}
+
+ParseHM(t) {
+    if !RegExMatch(t, "^\s*(\d{1,2})[:：](\d{2})\s*$", &m)
+        return -1
+    return Integer(m[1]) * 60 + Integer(m[2])
+}
+
+; ---------------- 設定精靈 ----------------
+RunWizard(*) {
+    if Running {
+        MsgBox "請先按「停止」再使用設定精靈。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    G.Hide()
+    done := false
+    try {
+        WizardSteps()
+        done := true
+    } catch as e {
+        if e.Message != "WIZ_CANCEL"
+            MsgBox "設定精靈發生錯誤：" e.Message, APP, "Icon!"
+    }
+    CfgToGui()
+    ToggleLauncher()
+    RefreshImgStatus()
+    SaveConfig()
+    G.Show()
+    if done
+        MsgBox "設定精靈完成，設定已儲存！`n`n最後一步：到「③ 帳號清單」按「＋ 新增」把帳號加進去，`n再按下方的「▶ 開始掛機監控」就可以了。", APP, "Iconi"
+}
+
+WizAsk(step, msg) {
+    r := MsgBox("【第 " step " 步】`n`n" msg "`n`n按「是」：準備好了，開始`n按「否」：跳過這一步`n按「取消」：結束設定精靈", APP " - 設定精靈", "YesNoCancel Iconi 262144")
+    if r = "Cancel"
+        throw Error("WIZ_CANCEL")
+    return r = "Yes"
+}
+
+WizTell(msg) {
+    if MsgBox(msg "`n`n按「確定」後開始框選。", APP " - 設定精靈", "OKCancel Iconi 262144") = "Cancel"
+        throw Error("WIZ_CANCEL")
+}
+
+; 在遊戲視窗框一顆按鈕：存圖片＋記中心座標到 CFG
+WizTarget(prefix) {
+    hwnd := AnyGameWindow()
+    if !hwnd
+        return false
+    ActivateGame(hwnd)
+    WinGetClientPos(&cx, &cy, &cw, &ch, hwnd)
+    r := DragSelect(cx, cy, cw, ch, "用滑鼠框住按鈕（框剛好包住按鈕就好）")
+    if r && SaveScreenRegion(r.x, r.y, r.w, r.h, TargetImg(prefix)) {
+        CFG[prefix "X"] := String(r.x - cx + r.w // 2)
+        CFG[prefix "Y"] := String(r.y - cy + r.h // 2)
+        return true
+    }
+    return false
+}
+
+WizMarker(name) {
+    hwnd := AnyGameWindow()
+    return hwnd ? CaptureRect(hwnd, ImgPath(name)) : false
+}
+
+WizardSteps() {
+    ; 0) 登入器路徑
+    exe := C("Game.GameExe")
+    if exe = "" || !FileExist(exe) {
+        MsgBox "先選擇登入器，也就是遊戲資料夾裡的 Login.exe。", APP " - 設定精靈", "Iconi 262144"
+        f := FileSelect(1 | 32, , "選擇登入器 Login.exe", "程式 (*.exe; *.lnk)")
+        if f = ""
+            throw Error("WIZ_CANCEL")
+        exe := FixExePath(f)
+        CFG["Game.GameExe"] := exe
+    }
+    exe := FixExePath(exe)
+    SplitPath exe, &exeName, &dir
+    CFG["Game.UseLauncher"] := "1"
+    CFG["Launcher.ProcessName"] := exeName
+    if !UsableWindowOf(exeName) {
+        Run('"' exe '"', dir)
+        end := A_TickCount + 60000
+        while !UsableWindowOf(exeName) && A_TickCount < end
+            Sleep 500
+    }
+
+    ; 1) 開始
+    if WizAsk(1, "登入器已經打開了。`n請等下面的更新進度條跑完、「開始」按鈕可以按的時候，再按「是」，`n然後用滑鼠框住紅色的「開始」按鈕。") {
+        try WinActivate("ahk_exe " exeName)
+        Sleep 300
+        r := CaptureTargetAny(TargetImg("Launcher.Step1"))
+        if r {
+            CFG["Launcher.Step1X"] := String(r.x), CFG["Launcher.Step1Y"] := String(r.y)
+            CFG["Launcher.Step1Proc"] := r.proc, CFG["Launcher.Step1Double"] := "0"
+        }
+    }
+
+    ; 2) 選伺服器
+    if WizAsk(2, "請你「自己」按一下登入器的「開始」。`n等「選擇伺服器」視窗跳出來，再按「是」，`n然後框住你要進的伺服器（例如「焰魂(New)」）。") {
+        r := CaptureTargetAny(TargetImg("Launcher.Step2"))
+        if r {
+            CFG["Launcher.Step2X"] := String(r.x), CFG["Launcher.Step2Y"] := String(r.y)
+            CFG["Launcher.Step2Proc"] := r.proc
+        }
+    }
+
+    ; 3) 認識遊戲視窗
+    if MsgBox("【第 3 步】`n`n請你「自己」點伺服器進入遊戲，等遊戲視窗打開（看到同意書）。`n準備好按「確定」。", APP " - 設定精靈", "OKCancel Iconi 262144") = "Cancel"
+        throw Error("WIZ_CANCEL")
+    if C("Game.ProcessName") = "" || !AnyGameWindow() {
+        MsgBox "接著請在「遊戲視窗」上點一下，讓程式認識遊戲。", APP " - 設定精靈", "Iconi 262144"
+        p := PickWindowProcess()
+        if p != ""
+            CFG["Game.ProcessName"] := p
+    }
+    if !AnyGameWindow() {
+        MsgBox "找不到遊戲視窗，設定精靈先結束。`n請確認遊戲有開著，再重新執行精靈。", APP, "Icon! 262144"
+        throw Error("WIZ_CANCEL")
+    }
+
+    ; 4) 同意書
+    if WizAsk(4, "遊戲停在「天堂使用者同意書」畫面時按「是」。`n先框住最上面的標題字「天堂使用者同意書」（只框文字就好）。") {
+        WizMarker("agree")
+        WizTell("再框住紅色的「同意」按鈕。")
+        WizTarget("Login.Agree")
+    }
+
+    ; 5) 登入畫面
+    if WizAsk(5, "請你「自己」按「同意」，到登入畫面後按「是」。`n先框住「[輸入帳號/密碼]」那一小塊（讓程式認得這是登入畫面）。") {
+        WizMarker("login")
+        WizTell("框住「帳號」輸入框（寫著 請輸入ID 的那格）。")
+        WizTarget("Login.User")
+        WizTell("框住「密碼」輸入框（帳號右邊那格）。")
+        WizTarget("Login.Pass")
+        WizTell("框住紅色的「入場」按鈕。")
+        WizTarget("Login.LoginBtn")
+    }
+
+    ; 6) 選角色
+    if WizAsk(6, "請你「自己」輸入帳號密碼登入，到「選角色」畫面後按「是」。`n先在要登入的角色上「點一下」（用位置記，所以每個帳號都適用）。") {
+        hwnd := AnyGameWindow()
+        pt := PickPoint(hwnd)
+        if pt {
+            CFG["Login.CharX"] := String(pt.x), CFG["Login.CharY"] := String(pt.y)
+            try FileDelete TargetImg("Login.Char")
+        }
+        WizTell("再框住選角畫面的「入場」按鈕。")
+        WizTarget("Login.StartBtn")
+    }
+
+    ; 7) 遊戲中
+    if WizAsk(7, "請你「自己」進入遊戲，並按 Home 開始掛機。`n然後按「是」，框住一個「永遠不會變」的地方（例如小地圖外框、血條外框）。") {
+        WizMarker("ingame")
+    }
+}
+
+; 確保路徑是 .exe 或捷徑；選到 Login.cfg / 沒副檔名的 Login 時，自動改成同名的 Login.exe
+FixExePath(p) {
+    if p = ""
+        return ""
+    SplitPath p, , &dir, &ext, &noext
+    if ext = "exe" || ext = "lnk"
+        return p
+    cand := dir "\" noext ".exe"
+    if FileExist(cand)
+        return cand
+    if FileExist(p ".exe")
+        return p ".exe"
+    return ""
+}
+
+AnyGameWindow() {
+    p := C("Game.ProcessName")
+    if p = ""
+        return 0
+    for h in WinGetList("ahk_exe " p)
+        if IsMainWindow(h)
+            return h
+    return 0
+}
+
+ActivateGame(hwnd) {
+    if WinGetMinMax("ahk_id " hwnd) = -1
+        WinRestore("ahk_id " hwnd)
+    if !WinActive("ahk_id " hwnd) {
+        WinActivate("ahk_id " hwnd)
+        WinWaitActive("ahk_id " hwnd, , 3)
+        Sleep 300
+    }
+}
+
+FindImage(hwnd, name, &fx := 0, &fy := 0) {
+    file := ImgPath(name)
+    if !FileExist(file) || !hwnd
+        return false
+    try {
+        WinGetClientPos(, , &w, &h, "ahk_id " hwnd)
+        return ImageSearch(&fx, &fy, 0, 0, w, h, "*" N("Images.Variation", 40) " " file)
+    }
+    return false
+}
+
+; 先用按鈕圖片在「目前視窗」裡找（最多等 waitMs），找到就點圖片正中間；找不到才用座標
+ClickTarget(prefix, count := 1, waitMs := 0) {
+    file := TargetImg(prefix)
+    if FileExist(file) {
+        hwnd := WinExist("A")
+        MoveMouseAway()
+        end := A_TickCount + waitMs
+        fx := 0, fy := 0
+        loop {
+            if hwnd && FindImageFile(hwnd, file, &fx, &fy) {
+                sz := ImgSize(file)
+                Click((fx + sz.w // 2) " " (fy + sz.h // 2) " " count)
+                Sleep 150
+                MoveMouseAway()
+                return true
+            }
+            if A_TickCount >= end
+                break
+            Wait(300)
+        }
+    }
+    return ClickAt(prefix, count)
+}
+
+FindImageFile(hwnd, file, &fx, &fy) {
+    try {
+        WinGetClientPos(, , &w, &h, "ahk_id " hwnd)
+        return ImageSearch(&fx, &fy, 0, 0, w, h, "*" N("Images.Variation", 40) " " file)
+    }
+    return false
+}
+
+ImgSize(file) {
+    static cache := Map()
+    t := FileGetTime(file)
+    if cache.Has(file) && cache[file].t = t
+        return cache[file]
+    DllCall("LoadLibrary", "str", "gdiplus", "ptr")
+    si := Buffer(24, 0)
+    NumPut("uint", 1, si)
+    token := 0, pBmp := 0, w := 0, h := 0
+    DllCall("gdiplus\GdiplusStartup", "ptr*", &token, "ptr", si, "ptr", 0)
+    DllCall("gdiplus\GdipCreateBitmapFromFile", "wstr", file, "ptr*", &pBmp)
+    DllCall("gdiplus\GdipGetImageWidth", "ptr", pBmp, "uint*", &w)
+    DllCall("gdiplus\GdipGetImageHeight", "ptr", pBmp, "uint*", &h)
+    DllCall("gdiplus\GdipDisposeImage", "ptr", pBmp)
+    DllCall("gdiplus\GdiplusShutdown", "ptr", token)
+    r := {w: w, h: h, t: t}
+    cache[file] := r
+    return r
+}
+
+ClickAt(prefix, count := 1) {
+    x := N(prefix "X", 0), y := N(prefix "Y", 0)
+    if x <= 0 || y <= 0
+        return false
+    Click(x " " y " " count)
+    Sleep 150
+    MoveMouseAway()
+    return true
+}
+
+; 把滑鼠移到目前視窗的左上角，避免游標停在按鈕上讓按鈕變色、圖片認不到
+MoveMouseAway() {
+    try MouseMove 3, 3, 0
+}
+
+PressKey(keys) {
+    switch C("Input.SendMode", "Event") {
+        case "Input": SendInput(keys)
+        case "Play":  SendPlay(keys)
+        default:      SendEvent(keys)
+    }
+}
+
+TypeText(s) {
+    if s = ""
+        return
+    switch C("Input.SendMode", "Event") {
+        case "Input": SendInput("{Text}" s)
+        case "Play":  SendPlay("{Raw}" s)
+        default:      SendEvent("{Raw}" s)
+    }
+}
+
+Wait(ms) {
+    end := A_TickCount + ms
+    while A_TickCount < end {
+        if !Running && !Testing
+            throw Error("STOPPED")
+        Sleep 100
+    }
+}
+
+C(key, default := "") {
+    return CFG.Has(key) && CFG[key] != "" ? CFG[key] : default
+}
+
+N(key, default := 0) {
+    v := C(key, "")
+    return (v = "" || !IsNumber(v)) ? default : Integer(v)
+}
+
+; =====================================================================
+;  設定檔讀寫（密碼用 Windows DPAPI 加密）
+; =====================================================================
+LoadConfig() {
+    for k, v in DEFAULTS
+        CFG[k] := v
+    if FileExist(CFG_FILE) {
+        section := ""
+        for line in StrSplit(FileRead(CFG_FILE, "UTF-8"), "`n", "`r") {
+            line := Trim(line)
+            if line = "" || SubStr(line, 1, 1) = ";"
+                continue
+            if RegExMatch(line, "^\[(.+)\]$", &m) {
+                section := m[1]
+                continue
+            }
+            if p := InStr(line, "=") {
+                k := section "." Trim(SubStr(line, 1, p - 1))
+                v := Trim(SubStr(line, p + 1))
+                if SubStr(v, 1, 6) = "dpapi:"
+                    v := DpapiDecrypt(SubStr(v, 7))
+                CFG[k] := v
+            }
+        }
+    }
+    ; 舊版只有一個「開始遊戲按鈕」→ 搬到第 1 步
+    if C("Launcher.Step1X") = "" && C("Launcher.StartBtnX") != "" {
+        CFG["Launcher.Step1X"] := C("Launcher.StartBtnX")
+        CFG["Launcher.Step1Y"] := C("Launcher.StartBtnY")
+    }
+    loop N("Accounts.Count", 0) {
+        s := "Account" A_Index "."
+        u := C(s "Username")
+        if u = ""
+            continue
+        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY")))
+    }
+    ; 舊版單帳號設定自動搬過來
+    if Accounts.Length = 0 && C("Account.Username") != ""
+        Accounts.Push(NewAcc(C("Account.Username"), C("Account.Username"), C("Account.Password")))
+}
+
+SaveConfig() {
+    secs := Map(), order := []
+    for f in Fields {
+        parts := StrSplit(f.key, ".")
+        v := CFG.Has(f.key) ? CFG[f.key] : ""
+        if !secs.Has(parts[1]) {
+            secs[parts[1]] := ""
+            order.Push(parts[1])
+        }
+        secs[parts[1]] .= parts[2] "=" v "`r`n"
+    }
+    txt := "; 掛天堂 自動登入 設定檔（請用程式介面修改）`r`n"
+    for s in order
+        txt .= "`r`n[" s "]`r`n" secs[s]
+    txt .= "`r`n[Accounts]`r`nCount=" Accounts.Length "`r`n"
+    for i, a in Accounts {
+        enc := a.pass = "" ? "" : DpapiEncrypt(a.pass)
+        txt .= "`r`n[Account" i "]`r`nName=" a.name "`r`nUsername=" a.user
+            . "`r`nPassword=" (enc != "" ? "dpapi:" enc : a.pass)
+            . "`r`nEnabled=" a.enabled "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
+    }
+    try {
+        fo := FileOpen(CFG_FILE, "w", "UTF-8")
+        fo.Write(txt)
+        fo.Close()
+    } catch as e {
+        Log("設定存檔失敗：" e.Message)
+    }
+}
+
+DpapiEncrypt(str) {
+    bin := Buffer(StrPut(str, "UTF-16") * 2)
+    StrPut(str, bin, "UTF-16")
+    inBlob := Buffer(A_PtrSize * 2, 0), outBlob := Buffer(A_PtrSize * 2, 0)
+    NumPut("uint", bin.Size, inBlob, 0)
+    NumPut("ptr", bin.Ptr, inBlob, A_PtrSize)
+    if !DllCall("crypt32\CryptProtectData", "ptr", inBlob, "ptr", 0, "ptr", 0, "ptr", 0, "ptr", 0, "uint", 0, "ptr", outBlob)
+        return ""
+    cb := NumGet(outBlob, 0, "uint"), p := NumGet(outBlob, A_PtrSize, "ptr")
+    chars := 0
+    DllCall("crypt32\CryptBinaryToStringW", "ptr", p, "uint", cb, "uint", 0x40000001, "ptr", 0, "uint*", &chars)
+    out := Buffer(chars * 2)
+    DllCall("crypt32\CryptBinaryToStringW", "ptr", p, "uint", cb, "uint", 0x40000001, "ptr", out, "uint*", &chars)
+    DllCall("LocalFree", "ptr", p)
+    return StrGet(out, "UTF-16")
+}
+
+DpapiDecrypt(b64) {
+    cb := 0
+    if !DllCall("crypt32\CryptStringToBinaryW", "str", b64, "uint", 0, "uint", 1, "ptr", 0, "uint*", &cb, "ptr", 0, "ptr", 0)
+        return ""
+    bin := Buffer(cb)
+    DllCall("crypt32\CryptStringToBinaryW", "str", b64, "uint", 0, "uint", 1, "ptr", bin, "uint*", &cb, "ptr", 0, "ptr", 0)
+    inBlob := Buffer(A_PtrSize * 2, 0), outBlob := Buffer(A_PtrSize * 2, 0)
+    NumPut("uint", cb, inBlob, 0)
+    NumPut("ptr", bin.Ptr, inBlob, A_PtrSize)
+    if !DllCall("crypt32\CryptUnprotectData", "ptr", inBlob, "ptr", 0, "ptr", 0, "ptr", 0, "ptr", 0, "uint", 0, "ptr", outBlob)
+        return ""
+    p := NumGet(outBlob, A_PtrSize, "ptr")
+    s := StrGet(p, "UTF-16")
+    DllCall("LocalFree", "ptr", p)
+    return s
+}
