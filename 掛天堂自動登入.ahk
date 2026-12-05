@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.1.1
+;@Ahk2Exe-SetVersion 1.1.2
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.1.1"
+global APP_VERSION := "1.1.2"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -85,6 +85,9 @@ global DEFAULTS := Map(
     "Input.KeyDelay", "50",
     "Input.ForceEnglish", "1",
     "General.AutoUpdate", "1",
+    "AFK.AutoClick", "1",
+    "AFK.Minimize", "1",
+    "AFK.Rekick", "1",
     "Timing.LoginSlot", "180",
     "Maint.Enabled", "1",
     "Maint.Start", "18:10",
@@ -283,12 +286,14 @@ BuildGui() {
     ]
     for i, a in adv {
         col := Mod(i - 1, 2), row := (i - 1) // 2
-        x := 30 + col * 290, yy := 105 + row * 33
+        x := 30 + col * 290, yy := 130 + row * 30
         G.Add("Text", "x" x " y" (yy + 3) " w190", a[2])
         Reg(a[1], G.Add("Edit", "x" (x + 195) " y" yy " w60 Number"))
     }
-    G.Add("Text", "x30 y" (105 + 6 * 33 + 3) " w190", "按鍵送法")
-    Reg("Input.SendMode", G.Add("DropDownList", "x225 y" (105 + 6 * 33) " w80", ["Event", "Input", "Play"]), "ddl")
+    G.Add("Text", "x30 y" (130 + 6 * 30 + 3) " w190", "按鍵送法")
+    Reg("Input.SendMode", G.Add("DropDownList", "x225 y" (130 + 6 * 30) " w80", ["Event", "Input", "Play"]), "ddl")
+    Reg("AFK.AutoClick", G.Add("Checkbox", "x30 y100 w280", "按完 Home 自動點 ∞ 開始內建掛機"), "check")
+    Reg("AFK.Minimize", G.Add("Checkbox", "x320 y100 w270", "掛機開始後把遊戲視窗縮小"), "check")
     Reg("Maint.Enabled", G.Add("Checkbox", "x30 y334 w160", "每天維護時間暫停："), "check")
     Reg("Maint.Start", G.Add("Edit", "x192 y331 w55"))
     G.Add("Text", "x252 y334 w20", "到")
@@ -1149,6 +1154,12 @@ Step(a) {
             DoCharSelect(a)
 
         case "check":
+            ; 已在掛機且設定縮小：只確認視窗還在（斷線時視窗會直接消失），不把視窗叫出來
+            if a.afk && N("AFK.Minimize", 1) = 1 && a.hwnd && WinExist("ahk_id " a.hwnd) {
+                if a.status != "✔ 掛機中（已縮小）"
+                    SetAccStatus(a, "✔ 掛機中（已縮小）")
+                return
+            }
             CheckScreen(a)
     }
 }
@@ -1461,7 +1472,11 @@ CheckScreen(a) {
             return
         }
         if a.afk {
-            if a.status != "✔ 掛機中"
+            fx2 := 0, fy2 := 0
+            if N("AFK.Rekick", 1) = 1 && FileExist(TargetImg("AFK.AutoBtn")) && FindImageFile(hwnd, TargetImg("AFK.AutoBtn"), &fx2, &fy2) {
+                AccLog(a, "內建掛機停了（∞ 變灰），重新啟動")
+                StartAutoHunt(a)
+            } else if a.status != "✔ 掛機中"
                 SetAccStatus(a, "✔ 掛機中")
         } else
             SetAccStatus(a, "畫面讀取中…")
@@ -1549,8 +1564,58 @@ PressAfk(a) {
         Log("[" a.name "] 已完成登入，可以開下一個帳號")
     }
     a.afk := true, a.attempts := 0
-    AccLog(a, "已按 " key "，掛機＋補血啟動")
+    AccLog(a, "已按 " key "，補血程式啟動")
+    if N("AFK.AutoClick", 1) = 1
+        StartAutoHunt(a)
     a.status := "✔ 掛機中"
+    if N("AFK.Minimize", 1) = 1 {
+        Sleep 1000
+        try WinMinimize("ahk_id " a.hwnd)
+        AccLog(a, "已縮小遊戲視窗")
+    }
+}
+
+; 點「練功」左邊的 ∞ 圖示開始內建掛機（灰色＝沒開，紅色＝開了）
+StartAutoHunt(a) {
+    off := TargetImg("AFK.AutoBtn")          ; 灰色 ∞
+    on := ImgPath("ingame")                  ; 紅色 ∞
+    if !FileExist(off) {
+        AccLog(a, "沒有 ∞ 按鈕圖片，略過自動開掛機")
+        return false
+    }
+    ActivateGame(a.hwnd)
+    fx := 0, fy := 0
+    loop 3 {
+        if FileExist(on) && FindImageFile(a.hwnd, on, &fx, &fy) {
+            AccLog(a, "內建掛機已經是開啟狀態（紅色 ∞）")
+            return true
+        }
+        end := A_TickCount + 5000
+        found := false
+        while A_TickCount < end {
+            MoveMouseAway()
+            if FindImageFile(a.hwnd, off, &fx, &fy) {
+                found := true
+                break
+            }
+            Sleep 300
+        }
+        if !found {
+            AccLog(a, "找不到 ∞ 按鈕，可能要重新框選")
+            return false
+        }
+        sz := ImgSize(off)
+        Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+        Sleep 150
+        MoveMouseAway()
+        Sleep 1500
+        if !FileExist(on) || FindImageFile(a.hwnd, on, &fx, &fy) || !FindImageFile(a.hwnd, off, &fx, &fy) {
+            AccLog(a, "已點 ∞，內建掛機啟動")
+            return true
+        }
+    }
+    AccLog(a, "點了 ∞ 但看起來沒有變紅，請檢查")
+    return false
 }
 
 KillAcc(a) {
@@ -1892,8 +1957,12 @@ WizardSteps() {
         WizTarget("Login.StartBtn")
     }
 
-    ; 7) 遊戲中
-    if WizAsk(7, "請你「自己」進入遊戲，並按 Home 開始掛機。`n然後按「是」，框住一個「永遠不會變」的地方（例如小地圖外框、血條外框）。") {
+    ; 7) 遊戲中：∞ 掛機按鈕
+    if WizAsk(7, "請你「自己」進入遊戲並按 Home（先「不要」點 ∞）。`n然後按「是」，框住「練功」左邊「灰色」的 ∞ 按鈕。") {
+        WizTell("框住灰色的 ∞ 按鈕（只框按鈕本身）。")
+        WizTarget("AFK.AutoBtn")
+        if MsgBox("請你「自己」點一下 ∞，讓它變成紅色。`n變紅後按「確定」，再框住「紅色」的 ∞。", APP " - 設定精靈", "OKCancel Iconi 262144") = "Cancel"
+            throw Error("WIZ_CANCEL")
         WizMarker("ingame")
     }
 }
