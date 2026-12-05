@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.1.9
+;@Ahk2Exe-SetVersion 1.2.0
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.1.9"
+global APP_VERSION := "1.2.0"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -67,6 +67,7 @@ global DEFAULTS := Map(
     "Launcher.Step4Wait", "2",
     "Launcher.Step5Wait", "2",
     "AFK.Key", "Home",
+    "AFK.SoulKey", "F7",
     "AFK.DelayBeforeKey", "2",
     "Login.CharDoubleClick", "0",
     "Login.MaxRetry", "5",
@@ -144,7 +145,12 @@ BuildGui() {
     loop 12
         keys.Push("F" A_Index)
     Reg("AFK.Key", G.Add("DropDownList", "x155 y195 w100", keys), "ddl")
-    G.Add("Text", "x265 y198 w300 c808080", "← 啟動掛機＋補血的按鍵")
+    G.Add("Text", "x265 y198 w110 c808080", "← 開補血")
+    G.Add("Text", "x375 y198 w90", "魂體轉換鍵")
+    soulKeys := ["點圖示"]
+    for k in keys
+        soulKeys.Push(k)
+    Reg("AFK.SoulKey", G.Add("DropDownList", "x465 y195 w100", soulKeys), "ddl")
     G.SetFont("s11 bold")
     G.Add("Button", "x30 y245 w560 h50", "🧙 設定精靈：一步一步帶你設定（第一次用請按這裡）").OnEvent("Click", RunWizard)
     G.SetFont("s10 norm")
@@ -1699,13 +1705,18 @@ EnableSoul(a) {
             Sleep 1000
             continue
         }
-        sz := ImgSize(off)
-        Click((fx + sz.w // 2) " " (fy + sz.h // 2))
-        Sleep 150
-        MoveMouseAway()
+        sk := C("AFK.SoulKey", "F7")
+        if sk != "" && sk != "點圖示"
+            PressKey("{" sk "}")
+        else {
+            sz := ImgSize(off)
+            Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+            Sleep 150
+            MoveMouseAway()
+        }
         Sleep 1200
         if (FileExist(on) && FindImageFile(a.hwnd, on, &fx, &fy)) || !FindImageFile(a.hwnd, off, &fx, &fy) {
-            AccLog(a, "已開啟魂體轉換（on）")
+            AccLog(a, "已開啟魂體轉換（on）" (sk != "點圖示" ? "，用 " sk : ""))
             return true
         }
     }
