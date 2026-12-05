@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.1.5
+;@Ahk2Exe-SetVersion 1.1.7
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.1.5"
+global APP_VERSION := "1.1.7"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -268,7 +268,7 @@ BuildGui() {
     Reg("General.AutoStart", G.Add("Checkbox", "x30 y48", "開啟本程式時自動開始監控"), "check")
     Reg("General.MinimizeOnStart", G.Add("Checkbox", "x30 y73", "開始監控時把這個視窗縮小"), "check")
     Reg("Input.ForceEnglish", G.Add("Checkbox", "x320 y48", "打帳密前自動切成英文輸入"), "check")
-    G.Add("Text", "x320 y76 w175", "一個帳號最多等幾秒才開下一個")
+    G.Add("Text", "x320 y76 w175", "登入卡住幾秒就強制關閉重登")
     Reg("Timing.LoginSlot", G.Add("Edit", "x500 y73 w55 Number"))
     adv := [
         ["Timing.CheckInterval",       "每個帳號幾秒檢查一次"],
@@ -460,8 +460,8 @@ PickWindowProcess() {
 }
 
 ; ---------------- 帳號清單 ----------------
-NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0) {
-    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio
+NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0) {
+    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio, soul: soul
         , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
         , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
         , known: Map(), status: "", slotStart: 0
@@ -487,7 +487,7 @@ RefreshLV() {
     Refreshing := false
 }
 
-CharText(a) => (a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用"
+CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "")
 
 LVCheck(ctrl, item, checked) {
     if Refreshing || item < 1 || item > Accounts.Length
@@ -523,8 +523,10 @@ EditAccount(idx) {
     dlg.Add("Text", "x135 y148 w220 c808080", "空白＝用「④ 登入座標」的共用設定")
     ePrio := dlg.Add("Checkbox", "x15 y178 w330", "★ 優先帳號（最先登入、斷線最先重登）")
     ePrio.Value := src.prio ? 1 : 0
-    ok := dlg.Add("Button", "x135 y212 w95 Default", "確定")
-    cancel := dlg.Add("Button", "x240 y212 w95", "取消")
+    eSoul := dlg.Add("Checkbox", "x15 y204 w330", "進遊戲後開啟「魂體轉換」（妖精）")
+    eSoul.Value := src.soul ? 1 : 0
+    ok := dlg.Add("Button", "x135 y240 w95 Default", "確定")
+    cancel := dlg.Add("Button", "x240 y240 w95", "取消")
 
     SaveIt(*) {
         n := Trim(eName.Value), u := Trim(eUser.Value), p := ePass.Value
@@ -546,9 +548,9 @@ EditAccount(idx) {
         }
         if idx {
             src.name := n, src.user := u, src.pass := p, src.charX := eCX.Value, src.charY := eCY.Value
-            src.prio := ePrio.Value
+            src.prio := ePrio.Value, src.soul := eSoul.Value
         } else
-            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value))
+            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value))
         RefreshLV()
         GuiToCfg()
         SaveConfig()
@@ -1086,8 +1088,14 @@ Tick() {
         Log("維護時間結束，開始重新登入所有帳號")
     }
     if LaunchingAcc && A_TickCount - LaunchingAcc.slotStart > N("Timing.LoginSlot", 180) * 1000 {
-        Log("[" LaunchingAcc.name "] 超過 " N("Timing.LoginSlot", 180) " 秒還沒登入完成，先開下一個帳號")
+        stuckAcc := LaunchingAcc
+        Log("[" stuckAcc.name "] 超過 " N("Timing.LoginSlot", 180) " 秒還沒登入完成，強制關閉視窗，稍後重登")
         LaunchingAcc := 0
+        if stuckAcc.hwnd
+            KillAcc(stuckAcc)
+        else
+            ResetRuntime(stuckAcc)
+        stuckAcc.nextCheck := A_TickCount + 15000      ; 先讓下一個帳號登，等一下再回來重試
     }
     if WinActive("ahk_id " G.Hwnd) && A_TimeIdlePhysical < 15000 {
         SetStatus("你正在操作設定視窗，暫不切換遊戲")
@@ -1639,6 +1647,8 @@ PressAfk(a) {
     AccLog(a, "已按 " key "，補血程式啟動")
     if N("AFK.AutoClick", 1) = 1
         StartAutoHunt(a)
+    if a.soul
+        EnableSoul(a)
     a.status := "✔ 掛機中"
     if N("AFK.Minimize", 1) = 1 {
         Sleep 1000
@@ -1646,6 +1656,40 @@ PressAfk(a) {
         try WinMinimize("ahk_id " a.hwnd)
         AccLog(a, "已縮小遊戲視窗")
     }
+}
+
+; 開啟妖精「魂體轉換」：技能圖示右下 off（紅）→ 點一下 → on（綠）
+EnableSoul(a) {
+    off := ImgPath("skill_soul_off"), on := ImgPath("skill_soul_on")
+    if !FileExist(off) {
+        AccLog(a, "沒有魂體轉換的圖片，略過")
+        return false
+    }
+    ActivateGame(a.hwnd)
+    fx := 0, fy := 0
+    loop 3 {
+        MoveMouseAway()
+        Sleep 300
+        if FileExist(on) && FindImageFile(a.hwnd, on, &fx, &fy) {
+            AccLog(a, "魂體轉換已經是開啟（on）")
+            return true
+        }
+        if !FindImageFile(a.hwnd, off, &fx, &fy) {
+            Sleep 1000
+            continue
+        }
+        sz := ImgSize(off)
+        Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+        Sleep 150
+        MoveMouseAway()
+        Sleep 1200
+        if (FileExist(on) && FindImageFile(a.hwnd, on, &fx, &fy)) || !FindImageFile(a.hwnd, off, &fx, &fy) {
+            AccLog(a, "已開啟魂體轉換（on）")
+            return true
+        }
+    }
+    AccLog(a, "找不到或打不開魂體轉換（技能列上要看得到這個圖示）")
+    return false
 }
 
 ; 點「練功」左邊的 ∞ 圖示開始內建掛機（灰色＝沒開，紅色＝開了）
@@ -1694,6 +1738,8 @@ StartAutoHunt(a) {
 KillAcc(a) {
     if a.hwnd
         try ProcessClose(WinGetPID("ahk_id " a.hwnd))
+    if a.pid
+        try ProcessClose(a.pid)
     ResetRuntime(a)
     a.nextCheck := A_TickCount + 3000
     AccLog(a, "已關閉遊戲視窗，稍後重開")
@@ -2224,7 +2270,7 @@ LoadConfig() {
         u := C(s "Username")
         if u = ""
             continue
-        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0)))
+        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0)))
     }
     ; 舊版單帳號設定自動搬過來
     if Accounts.Length = 0 && C("Account.Username") != ""
@@ -2250,7 +2296,7 @@ SaveConfig() {
         enc := a.pass = "" ? "" : DpapiEncrypt(a.pass)
         txt .= "`r`n[Account" i "]`r`nName=" a.name "`r`nUsername=" a.user
             . "`r`nPassword=" (enc != "" ? "dpapi:" enc : a.pass)
-            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
+            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
     }
     try {
         fo := FileOpen(CFG_FILE, "w", "UTF-8")
