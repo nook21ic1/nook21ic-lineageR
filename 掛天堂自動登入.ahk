@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.1.0
+;@Ahk2Exe-SetVersion 1.1.1
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.1.0"
+global APP_VERSION := "1.1.1"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -459,7 +459,8 @@ NewAcc(name, user, pass, enabled := 1, cx := "", cy := "") {
     return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy
         , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
         , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
-        , known: Map(), status: "", slotStart: 0}
+        , known: Map(), status: "", slotStart: 0
+        , pendingAfk: false, ingameSeen: false, ingameDebug: false}
 }
 
 ResetRuntime(a) {
@@ -467,6 +468,7 @@ ResetRuntime(a) {
     if LaunchingAcc = a
         LaunchingAcc := 0
     a.hwnd := 0, a.state := "none", a.afk := false, a.attempts := 0
+    a.pendingAfk := false, a.ingameSeen := false, a.ingameDebug := false
     a.cooldownUntil := 0, a.nextCheck := 0, a.lastKnown := A_TickCount
 }
 
@@ -1405,7 +1407,7 @@ CheckScreen(a) {
     }
 
     if FindImage(hwnd, "login") {
-        a.afk := false
+        a.afk := false, a.pendingAfk := false
         a.lastKnown := now
         if now < a.cooldownUntil {
             SetAccStatus(a, "登入失敗太多次，休息中…")
@@ -1425,22 +1427,44 @@ CheckScreen(a) {
         return
     }
 
+    ; 剛選完角色（已等過讀取時間）、畫面也不是登入/同意書 → 直接按 Home 開始掛機
+    if a.pendingAfk {
+        a.pendingAfk := false
+        a.lastKnown := now
+        PressAfk(a)
+        return
+    }
+
     if FileExist(ImgPath("ingame")) {
         if FindImage(hwnd, "ingame") {
-            a.lastKnown := now, a.attempts := 0
+            a.lastKnown := now, a.attempts := 0, a.ingameSeen := true
             if !a.afk
                 PressAfk(a)
             else if a.status != "✔ 掛機中"
                 SetAccStatus(a, "✔ 掛機中")
             return
         }
+        ; 「遊戲中」截圖認不到：存一張當時畫面方便重新截（每個帳號只存一次）
+        if a.afk && !a.ingameSeen && !a.ingameDebug {
+            a.ingameDebug := true
+            try {
+                WinGetClientPos(&dx, &dy, &dw, &dh, "ahk_id " hwnd)
+                SaveScreenRegion(dx, dy, dw, dh, IMG_DIR "\debug_ingame.png")
+                AccLog(a, "「遊戲中」截圖認不到，已存下當時畫面 debug_ingame.png")
+            }
+        }
+        ; 只有「認到過」又消失太久，才判定卡住重開，避免截圖不準時誤關遊戲
         stuck := N("Timing.StuckTimeout", 300)
-        if stuck > 0 && now - a.lastKnown > stuck * 1000 {
-            AccLog(a, "超過 " stuck " 秒認不出畫面，判定卡住，重開")
+        if a.ingameSeen && stuck > 0 && now - a.lastKnown > stuck * 1000 {
+            AccLog(a, "超過 " stuck " 秒認不出遊戲畫面，判定卡住，重開")
             KillAcc(a)
             return
         }
-        SetAccStatus(a, "畫面讀取中…")
+        if a.afk {
+            if a.status != "✔ 掛機中"
+                SetAccStatus(a, "✔ 掛機中")
+        } else
+            SetAccStatus(a, "畫面讀取中…")
     } else if !a.afk {
         PressAfk(a)    ; 沒有「遊戲中」截圖：不在登入/斷線畫面就當作已進遊戲
     }
@@ -1508,6 +1532,7 @@ DoCharSelect(a) {
         PressKey("{Enter}")
     a.nextCheck := A_TickCount + N("Timing.AfterCharSelectWait", 15) * 1000
     a.lastKnown := a.nextCheck
+    a.pendingAfk := true
     AccLog(a, "已選角色，等待進入遊戲…")
 }
 
