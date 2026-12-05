@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.1.7
+;@Ahk2Exe-SetVersion 1.1.8
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.1.7"
+global APP_VERSION := "1.1.8"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -292,7 +292,7 @@ BuildGui() {
     }
     G.Add("Text", "x30 y" (130 + 6 * 30 + 3) " w190", "按鍵送法")
     Reg("Input.SendMode", G.Add("DropDownList", "x225 y" (130 + 6 * 30) " w80", ["Event", "Input", "Play"]), "ddl")
-    Reg("AFK.AutoClick", G.Add("Checkbox", "x30 y100 w280", "按完 Home 自動點 ∞ 開始內建掛機"), "check")
+    Reg("AFK.AutoClick", G.Add("Checkbox", "x30 y100 w280", "自動點 ∞ 練功（總開關，各帳號可再設定）"), "check")
     Reg("AFK.Minimize", G.Add("Checkbox", "x320 y100 w270", "掛機開始後把遊戲視窗縮小"), "check")
     Reg("Maint.Enabled", G.Add("Checkbox", "x30 y334 w160", "每天維護時間暫停："), "check")
     Reg("Maint.Start", G.Add("Edit", "x192 y331 w55"))
@@ -460,8 +460,8 @@ PickWindowProcess() {
 }
 
 ; ---------------- 帳號清單 ----------------
-NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0) {
-    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio, soul: soul
+NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1) {
+    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio, soul: soul, hunt: hunt
         , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
         , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
         , known: Map(), status: "", slotStart: 0
@@ -487,7 +487,7 @@ RefreshLV() {
     Refreshing := false
 }
 
-CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "")
+CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功")
 
 LVCheck(ctrl, item, checked) {
     if Refreshing || item < 1 || item > Accounts.Length
@@ -523,10 +523,12 @@ EditAccount(idx) {
     dlg.Add("Text", "x135 y148 w220 c808080", "空白＝用「④ 登入座標」的共用設定")
     ePrio := dlg.Add("Checkbox", "x15 y178 w330", "★ 優先帳號（最先登入、斷線最先重登）")
     ePrio.Value := src.prio ? 1 : 0
-    eSoul := dlg.Add("Checkbox", "x15 y204 w330", "進遊戲後開啟「魂體轉換」（妖精）")
+    eHunt := dlg.Add("Checkbox", "x15 y204 w330", "進遊戲後點 ∞ 開始內建練功")
+    eHunt.Value := src.hunt ? 1 : 0
+    eSoul := dlg.Add("Checkbox", "x15 y230 w330", "進遊戲後開啟「魂體轉換」（妖精）")
     eSoul.Value := src.soul ? 1 : 0
-    ok := dlg.Add("Button", "x135 y240 w95 Default", "確定")
-    cancel := dlg.Add("Button", "x240 y240 w95", "取消")
+    ok := dlg.Add("Button", "x135 y266 w95 Default", "確定")
+    cancel := dlg.Add("Button", "x240 y266 w95", "取消")
 
     SaveIt(*) {
         n := Trim(eName.Value), u := Trim(eUser.Value), p := ePass.Value
@@ -548,9 +550,9 @@ EditAccount(idx) {
         }
         if idx {
             src.name := n, src.user := u, src.pass := p, src.charX := eCX.Value, src.charY := eCY.Value
-            src.prio := ePrio.Value, src.soul := eSoul.Value
+            src.prio := ePrio.Value, src.soul := eSoul.Value, src.hunt := eHunt.Value
         } else
-            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value))
+            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value))
         RefreshLV()
         GuiToCfg()
         SaveConfig()
@@ -1544,7 +1546,7 @@ CheckScreen(a) {
         }
         if a.afk {
             fx2 := 0, fy2 := 0
-            if N("AFK.Rekick", 1) = 1 && FileExist(TargetImg("AFK.AutoBtn")) && FindImageFile(hwnd, TargetImg("AFK.AutoBtn"), &fx2, &fy2) {
+            if a.hunt && N("AFK.Rekick", 1) = 1 && FileExist(TargetImg("AFK.AutoBtn")) && FindImageFile(hwnd, TargetImg("AFK.AutoBtn"), &fx2, &fy2) {
                 AccLog(a, "內建掛機停了（∞ 變灰），重新啟動")
                 StartAutoHunt(a)
             } else if a.status != "✔ 掛機中"
@@ -1645,7 +1647,7 @@ PressAfk(a) {
     }
     a.afk := true, a.attempts := 0
     AccLog(a, "已按 " key "，補血程式啟動")
-    if N("AFK.AutoClick", 1) = 1
+    if N("AFK.AutoClick", 1) = 1 && a.hunt
         StartAutoHunt(a)
     if a.soul
         EnableSoul(a)
@@ -2270,7 +2272,7 @@ LoadConfig() {
         u := C(s "Username")
         if u = ""
             continue
-        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0)))
+        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1)))
     }
     ; 舊版單帳號設定自動搬過來
     if Accounts.Length = 0 && C("Account.Username") != ""
@@ -2296,7 +2298,7 @@ SaveConfig() {
         enc := a.pass = "" ? "" : DpapiEncrypt(a.pass)
         txt .= "`r`n[Account" i "]`r`nName=" a.name "`r`nUsername=" a.user
             . "`r`nPassword=" (enc != "" ? "dpapi:" enc : a.pass)
-            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
+            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
     }
     try {
         fo := FileOpen(CFG_FILE, "w", "UTF-8")
