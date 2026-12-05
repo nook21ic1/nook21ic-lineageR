@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.2.1
+;@Ahk2Exe-SetVersion 1.2.2
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.2.1"
+global APP_VERSION := "1.2.2"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -1692,25 +1692,46 @@ PressAfk(a) {
 ; 開啟妖精「魂體轉換」：技能圖示右下 off（紅）→ 點一下 → on（綠）
 EnableSoul(a) {
     off := ImgPath("skill_soul_off"), on := ImgPath("skill_soul_on")
-    if !FileExist(off) {
-        AccLog(a, "沒有魂體轉換的圖片，略過")
-        return false
-    }
+    sk := C("AFK.SoulKey", "F7")
+    useKey := sk != "" && sk != "點圖示"
     ActivateGame(a.hwnd)
     fx := 0, fy := 0
-    loop 3 {
+    ; 最多等 10 秒，讓技能列出現
+    state := ""
+    end := A_TickCount + 10000
+    while A_TickCount < end {
         MoveMouseAway()
-        Sleep 300
         if FileExist(on) && FindImageFile(a.hwnd, on, &fx, &fy) {
-            AccLog(a, "魂體轉換已經是開啟（on）")
+            state := "on"
+            break
+        }
+        if FileExist(off) && FindImageFile(a.hwnd, off, &fx, &fy) {
+            state := "off"
+            break
+        }
+        Sleep 500
+    }
+    if state = "on" {
+        AccLog(a, "魂體轉換已經是開啟（on）")
+        return true
+    }
+    if state = "" {
+        try {
+            WinGetClientPos(&dx, &dy, &dw, &dh, "ahk_id " a.hwnd)
+            SaveScreenRegion(dx, dy, dw, dh, IMG_DIR "\debug_soul.png")
+        }
+        if useKey {
+            PressKey("{" sk "}")
+            AccLog(a, "技能列上認不到魂體轉換圖示，直接按 " sk " 開啟（已存 debug_soul.png）")
+            Sleep 800
             return true
         }
-        if !FindImageFile(a.hwnd, off, &fx, &fy) {
-            Sleep 1000
-            continue
-        }
-        sk := C("AFK.SoulKey", "F7")
-        if sk != "" && sk != "點圖示"
+        AccLog(a, "技能列上認不到魂體轉換圖示（已存 debug_soul.png）")
+        return false
+    }
+    ; state = "off"
+    loop 2 {
+        if useKey
             PressKey("{" sk "}")
         else {
             sz := ImgSize(off)
@@ -1720,11 +1741,11 @@ EnableSoul(a) {
         }
         Sleep 1200
         if (FileExist(on) && FindImageFile(a.hwnd, on, &fx, &fy)) || !FindImageFile(a.hwnd, off, &fx, &fy) {
-            AccLog(a, "已開啟魂體轉換（on）" (sk != "點圖示" ? "，用 " sk : ""))
+            AccLog(a, "已開啟魂體轉換（on）" (useKey ? "，用 " sk : ""))
             return true
         }
     }
-    AccLog(a, "找不到或打不開魂體轉換（技能列上要看得到這個圖示）")
+    AccLog(a, "按了魂體轉換但看起來還是 off，請檢查")
     return false
 }
 
