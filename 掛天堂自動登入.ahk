@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.2.4
+;@Ahk2Exe-SetVersion 1.2.5
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.2.4"
+global APP_VERSION := "1.2.5"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -473,8 +473,8 @@ PickWindowProcess() {
 }
 
 ; ---------------- 帳號清單 ----------------
-NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1) {
-    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio, soul: soul, hunt: hunt
+NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1, noMin := 0) {
+    return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio, soul: soul, hunt: hunt, noMin: noMin
         , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
         , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
         , known: Map(), status: "", slotStart: 0
@@ -500,7 +500,7 @@ RefreshLV() {
     Refreshing := false
 }
 
-CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功")
+CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功") (a.noMin ? "｜不縮小" : "")
 
 LVCheck(ctrl, item, checked) {
     if Refreshing || item < 1 || item > Accounts.Length
@@ -540,8 +540,10 @@ EditAccount(idx) {
     eHunt.Value := src.hunt ? 1 : 0
     eSoul := dlg.Add("Checkbox", "x15 y230 w330", "進遊戲後開啟「魂體轉換」（妖精）")
     eSoul.Value := src.soul ? 1 : 0
-    ok := dlg.Add("Button", "x135 y266 w95 Default", "確定")
-    cancel := dlg.Add("Button", "x240 y266 w95", "取消")
+    eNoMin := dlg.Add("Checkbox", "x15 y256 w330", "掛機後不要縮小視窗（縮小容易閃退的帳號用）")
+    eNoMin.Value := src.noMin ? 1 : 0
+    ok := dlg.Add("Button", "x135 y292 w95 Default", "確定")
+    cancel := dlg.Add("Button", "x240 y292 w95", "取消")
 
     SaveIt(*) {
         n := Trim(eName.Value), u := Trim(eUser.Value), p := ePass.Value
@@ -563,9 +565,9 @@ EditAccount(idx) {
         }
         if idx {
             src.name := n, src.user := u, src.pass := p, src.charX := eCX.Value, src.charY := eCY.Value
-            src.prio := ePrio.Value, src.soul := eSoul.Value, src.hunt := eHunt.Value
+            src.prio := ePrio.Value, src.soul := eSoul.Value, src.hunt := eHunt.Value, src.noMin := eNoMin.Value
         } else
-            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value))
+            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value, eNoMin.Value))
         RefreshLV()
         GuiToCfg()
         SaveConfig()
@@ -1243,10 +1245,19 @@ Step(a) {
 
         case "check":
             ; 已在掛機且設定縮小：只確認視窗還在（斷線時視窗會直接消失），不把視窗叫出來
-            if a.afk && N("AFK.Minimize", 1) = 1 && a.hwnd && WinExist("ahk_id " a.hwnd) {
+            if a.afk && (N("AFK.Minimize", 1) = 1 || a.noMin) && a.hwnd && WinExist("ahk_id " a.hwnd) {
                 Tag(a, true)              ; 確保標題上有【名稱】，程式重開時才認得回來
-                if a.status != "✔ 掛機中（已縮小）"
-                    SetAccStatus(a, "✔ 掛機中（已縮小）")
+                if a.noMin {
+                    try {
+                        if WinGetMinMax("ahk_id " a.hwnd) = -1 {
+                            WinRestore("ahk_id " a.hwnd)
+                            AccLog(a, "這個帳號設定不縮小，已把視窗打開")
+                        }
+                    }
+                }
+                st := a.noMin ? "✔ 掛機中（視窗保持開著）" : "✔ 掛機中（已縮小）"
+                if a.status != st
+                    SetAccStatus(a, st)
                 return
             }
             CheckScreen(a)
@@ -1705,7 +1716,7 @@ PressAfk(a) {
     if N("AFK.AutoClick", 1) = 1 && a.hunt
         StartAutoHunt(a)
     a.status := "✔ 掛機中"
-    if N("AFK.Minimize", 1) = 1 {
+    if N("AFK.Minimize", 1) = 1 && !a.noMin {
         Sleep 1000
         Tag(a, true)
         try WinMinimize("ahk_id " a.hwnd)
@@ -2364,7 +2375,7 @@ LoadConfig() {
         u := C(s "Username")
         if u = ""
             continue
-        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1)))
+        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1), N(s "NoMinimize", 0)))
     }
     ; 舊版單帳號設定自動搬過來
     if Accounts.Length = 0 && C("Account.Username") != ""
@@ -2390,7 +2401,7 @@ SaveConfig() {
         enc := a.pass = "" ? "" : DpapiEncrypt(a.pass)
         txt .= "`r`n[Account" i "]`r`nName=" a.name "`r`nUsername=" a.user
             . "`r`nPassword=" (enc != "" ? "dpapi:" enc : a.pass)
-            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
+            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nNoMinimize=" (a.noMin ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
     }
     try {
         fo := FileOpen(CFG_FILE, "w", "UTF-8")
