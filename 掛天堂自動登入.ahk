@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.2.5
+;@Ahk2Exe-SetVersion 1.2.6
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.2.5"
+global APP_VERSION := "1.2.6"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -91,6 +91,7 @@ global DEFAULTS := Map(
     "AFK.Rekick", "1",
     "Timing.LoginSlot", "180",
     "Timing.GameOpenWait", "60",
+    "Timing.AfterReconnect", "20",
     "Maint.Enabled", "1",
     "Maint.Start", "18:10",
     "Maint.End", "18:20",
@@ -107,6 +108,7 @@ ToggleLauncher()
 G.Show()
 Log("程式已開啟，共 " Accounts.Length " 個帳號")
 SetTimer CleanupUpdateFile, -3000
+SetTimer EnsureDefaultImages, -2000
 if A_IsCompiled && N("General.AutoUpdate", 1) = 1
     SetTimer () => CheckUpdate(true), -4000
 if N("General.AutoStart") = 1 && Validate() = ""
@@ -473,8 +475,9 @@ PickWindowProcess() {
 }
 
 ; ---------------- 帳號清單 ----------------
-NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1, noMin := 0) {
+NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1, noMin := 0, death := 0, bless := "") {
     return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio, soul: soul, hunt: hunt, noMin: noMin
+        , deathWatch: death, lastDeathCheck: 0, pendingRevive: false, reviveAt: 0, bless: bless
         , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
         , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
         , known: Map(), status: "", slotStart: 0
@@ -487,6 +490,7 @@ ResetRuntime(a) {
         LaunchingAcc := 0
     a.hwnd := 0, a.state := "none", a.afk := false, a.attempts := 0
     a.pendingAfk := false, a.ingameSeen := false, a.ingameDebug := false, a.pid := 0, a.waitDebug := false
+    a.pendingRevive := false, a.lastDeathCheck := 0
     a.cooldownUntil := 0, a.nextCheck := 0, a.lastKnown := A_TickCount
 }
 
@@ -500,7 +504,7 @@ RefreshLV() {
     Refreshing := false
 }
 
-CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功") (a.noMin ? "｜不縮小" : "")
+CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功") (a.noMin ? "｜不縮小" : "") (a.deathWatch ? "｜監測死亡" : "") (a.bless != "" ? "｜加護" a.bless : "")
 
 LVCheck(ctrl, item, checked) {
     if Refreshing || item < 1 || item > Accounts.Length
@@ -542,8 +546,13 @@ EditAccount(idx) {
     eSoul.Value := src.soul ? 1 : 0
     eNoMin := dlg.Add("Checkbox", "x15 y256 w330", "掛機後不要縮小視窗（縮小容易閃退的帳號用）")
     eNoMin.Value := src.noMin ? 1 : 0
-    ok := dlg.Add("Button", "x135 y292 w95 Default", "確定")
-    cancel := dlg.Add("Button", "x240 y292 w95", "取消")
+    eDeath := dlg.Add("Checkbox", "x15 y282 w340", "監測死亡：出現「遊戲結束」就按重新連線（要搭配不縮小）")
+    eDeath.Value := src.deathWatch ? 1 : 0
+    dlg.Add("Text", "x35 y311 w120", "不滅的加護剩")
+    eBless := dlg.Add("Edit", "x155 y308 w50 Number", src.bless)
+    dlg.Add("Text", "x210 y311 w160 c808080", "個（空白＝不檢查）")
+    ok := dlg.Add("Button", "x135 y344 w95 Default", "確定")
+    cancel := dlg.Add("Button", "x240 y344 w95", "取消")
 
     SaveIt(*) {
         n := Trim(eName.Value), u := Trim(eUser.Value), p := ePass.Value
@@ -566,8 +575,9 @@ EditAccount(idx) {
         if idx {
             src.name := n, src.user := u, src.pass := p, src.charX := eCX.Value, src.charY := eCY.Value
             src.prio := ePrio.Value, src.soul := eSoul.Value, src.hunt := eHunt.Value, src.noMin := eNoMin.Value
+            src.deathWatch := eDeath.Value, src.bless := eBless.Value
         } else
-            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value, eNoMin.Value))
+            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value, eNoMin.Value, eDeath.Value, eBless.Value))
         RefreshLV()
         GuiToCfg()
         SaveConfig()
@@ -1247,6 +1257,25 @@ Step(a) {
             ; 已在掛機且設定縮小：只確認視窗還在（斷線時視窗會直接消失），不把視窗叫出來
             if a.afk && (N("AFK.Minimize", 1) = 1 || a.noMin) && a.hwnd && WinExist("ahk_id " a.hwnd) {
                 Tag(a, true)              ; 確保標題上有【名稱】，程式重開時才認得回來
+                ; 剛按完重新連線、回到村莊 → 補開魂體轉換和 ∞（Home 還開著，不按）
+                if a.pendingRevive {
+                    if A_TickCount < a.reviveAt {
+                        a.nextCheck := a.reviveAt
+                        return
+                    }
+                    a.pendingRevive := false
+                    AfterRevive(a)
+                    return
+                }
+                ; 監測死亡：每 30 秒看一次有沒有「遊戲結束」視窗（不會把視窗叫到前面）
+                if a.deathWatch && A_TickCount - a.lastDeathCheck > 30000 {
+                    a.lastDeathCheck := A_TickCount
+                    dx := 0, dy := 0
+                    if FileExist(ImgPath("death")) && FindInWindowNoActivate(a.hwnd, ImgPath("death"), &dx, &dy) {
+                        HandleDeath(a)
+                        return
+                    }
+                }
                 if a.noMin {
                     try {
                         if WinGetMinMax("ahk_id " a.hwnd) = -1 {
@@ -1783,6 +1812,88 @@ EnableSoul(a) {
     }
     AccLog(a, "按了魂體轉換但看起來還是 off，請檢查")
     return false
+}
+
+; 不把視窗叫到前面，直接在螢幕上這個視窗的範圍找圖（視窗要露在畫面上）
+FindInWindowNoActivate(hwnd, file, &fx, &fy) {
+    ok := false
+    try {
+        WinGetClientPos(&cx, &cy, &cw, &ch, "ahk_id " hwnd)
+        CoordMode "Pixel", "Screen"
+        ok := ImageSearch(&fx, &fy, cx, cy, cx + cw, cy + ch, "*" N("Images.Variation", 40) " " file)
+    }
+    CoordMode "Pixel", "Client"
+    return ok
+}
+
+; 角色死亡（出現「遊戲結束」）→ 按「重新連線」回村莊
+HandleDeath(a) {
+    AccLog(a, "偵測到角色死亡（遊戲結束畫面），按「重新連線」")
+    if a.bless != "" && IsNumber(a.bless) {
+        a.bless := Max(0, Integer(a.bless) - 1)
+        AccLog(a, "不滅的加護剩 " a.bless " 個")
+        SaveConfig()
+        RefreshLV()
+    }
+    ActivateGame(a.hwnd)
+    MoveMouseAway()
+    Sleep 300
+    btn := ImgPath("btn_Death_Reconnect")
+    fx := 0, fy := 0
+    if FileExist(btn) && FindImageFile(a.hwnd, btn, &fx, &fy) {
+        sz := ImgSize(btn)
+        Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+        Sleep 150
+        MoveMouseAway()
+        a.pendingRevive := true
+        a.reviveAt := A_TickCount + N("Timing.AfterReconnect", 20) * 1000
+        a.nextCheck := a.reviveAt
+        AccLog(a, "已按重新連線，等 " N("Timing.AfterReconnect", 20) " 秒回到村莊後補開掛機")
+        return
+    }
+    AccLog(a, "找不到「重新連線」按鈕，改成關掉遊戲重新登入")
+    KillAcc(a)
+}
+
+AfterRevive(a) {
+    ActivateGame(a.hwnd)
+    Sleep 500
+    ; 不滅的加護用完 → 停在村莊不練功，避免死亡掉經驗
+    noBless := (a.bless != "" && IsNumber(a.bless) && Integer(a.bless) <= 0)
+    if !noBless && a.bless != "" && FileExist(ImgPath("bless")) {
+        bx := 0, by := 0
+        MoveMouseAway()
+        if !FindImageFile(a.hwnd, ImgPath("bless"), &bx, &by) {
+            noBless := true
+            AccLog(a, "道具欄看不到不滅的加護圖示，當作已經用完")
+        }
+    }
+    if noBless {
+        AccLog(a, "⚠ 不滅的加護用完了，停在村莊不練功（補了加護後到帳號設定把數量改回來）")
+        TrayTip "【" a.name "】不滅的加護用完，已停在村莊不練功", APP
+        return
+    }
+    if a.soul
+        EnableSoul(a)
+    if N("AFK.AutoClick", 1) = 1 && a.hunt
+        StartAutoHunt(a)
+    AccLog(a, "回村後已補開掛機（Home 沒有重按）")
+}
+
+; 缺少的內建圖片自動從 GitHub 下載（新電腦或新功能用）
+EnsureDefaultImages() {
+    for name in ["death", "btn_Death_Reconnect", "bless", "skill_soul_off", "skill_soul_off2", "skill_soul_on"] {
+        f := ImgPath(name)
+        if FileExist(f)
+            continue
+        try {
+            Download(UPDATE_BASE "img_default/" name ".png?t=" A_Now, f)
+            if FileGetSize(f) < 100
+                FileDelete f
+            else
+                Log("已下載內建圖片 " name ".png")
+        }
+    }
 }
 
 ; 魂體轉換 off 圖示有亮、暗兩種樣子，兩張都找找看
@@ -2375,7 +2486,7 @@ LoadConfig() {
         u := C(s "Username")
         if u = ""
             continue
-        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1), N(s "NoMinimize", 0)))
+        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1), N(s "NoMinimize", 0), N(s "DeathWatch", 0), C(s "Bless", "")))
     }
     ; 舊版單帳號設定自動搬過來
     if Accounts.Length = 0 && C("Account.Username") != ""
@@ -2401,7 +2512,7 @@ SaveConfig() {
         enc := a.pass = "" ? "" : DpapiEncrypt(a.pass)
         txt .= "`r`n[Account" i "]`r`nName=" a.name "`r`nUsername=" a.user
             . "`r`nPassword=" (enc != "" ? "dpapi:" enc : a.pass)
-            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nNoMinimize=" (a.noMin ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
+            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nNoMinimize=" (a.noMin ? 1 : 0) "`r`nDeathWatch=" (a.deathWatch ? 1 : 0) "`r`nBless=" a.bless "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
     }
     try {
         fo := FileOpen(CFG_FILE, "w", "UTF-8")
