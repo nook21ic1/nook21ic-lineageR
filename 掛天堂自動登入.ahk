@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.2.6
+;@Ahk2Exe-SetVersion 1.2.7
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.2.6"
+global APP_VERSION := "1.2.7"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -1462,12 +1462,11 @@ OpenLauncherAndRunSteps() {
         Log("登入器：已點第 " A_Index " 步（" how "）")
         Wait(N(k "Wait", 2) * 1000)
     }
-    if did = 0 {                          ; 沒設定任何步驟：按 Enter
-        h := WinExist("ahk_exe " lp)
-        WinActivate("ahk_id " h)
-        WinWaitActive("ahk_id " h, , 3)
-        PressKey("{Enter}")
-        Log("登入器：沒設定步驟，已按 Enter")
+    if did = 0 {
+        ; 沒設定任何步驟：不要亂按（按 Enter 會開到登入器上的網頁連結）
+        Log("⚠ 登入器還沒設定步驟，請到「② 登入器」框選「開始」和伺服器按鈕")
+        TrayTip "登入器還沒設定步驟，請到「② 登入器」設定", APP
+        return false
     }
     return true
 }
