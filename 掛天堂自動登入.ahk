@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.4.0
+;@Ahk2Exe-SetVersion 1.4.1
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.4.0"
+global APP_VERSION := "1.4.1"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -60,6 +60,9 @@ global DEFAULTS := Map(
     "Timers.Hotkey", "F1",
     "Fish.CheckSec", "60",
     "Fish.BagKey", "Tab",
+    "Fish.AutoWater", "1",
+    "Fish.WaterColor", "0x2AA8C8",
+    "Fish.WaterVar", "35",
     "Game.GameExe", "",
     "Game.ProcessName", "",
     "Game.UseLauncher", "0",
@@ -381,9 +384,11 @@ BuildGui() {
     G.Add("Text", "x30 y207 w140", "水面位置 X / Y")
     fwx := Reg("Fish.WaterX", G.Add("Edit", "x170 y204 w55 Number"))
     fwy := Reg("Fish.WaterY", G.Add("Edit", "x230 y204 w55 Number"))
-    G.Add("Button", "x290 y203 w95", "點選位置").OnEvent("Click", PickCoord.Bind(fwx, fwy, "game"))
+    fwc := Reg("Fish.WaterColor", G.Add("Edit", "x470 y204 w80"))
+    G.Add("Button", "x290 y203 w95", "點選水面").OnEvent("Click", PickWater.Bind(fwx, fwy, fwc))
     G.Add("Button", "x390 y203 w70", "清除").OnEvent("Click", ClearCoord.Bind(fwx, fwy))
-    G.Add("Text", "x50 y231 w520 c808080", "角色站在釣魚點時，在遊戲畫面上點一下要拋竿的水面")
+    G.Add("Text", "x555 y207 w40 c808080", "顏色")
+    Reg("Fish.AutoWater", G.Add("Checkbox", "x50 y231 w540", "自動找藍色水面（位置空白、或點了沒開始釣時，找角色附近跟水面顏色一樣的地方）"), "check")
     G.Add("Text", "x30 y262 w140", "釣竿快捷鍵（選填）")
     Reg("Fish.RodKey", G.Add("ComboBox", "x170 y258 w80", ["", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]), "combo")
     G.Add("Text", "x260 y262 w335 c808080", "釣竿放在快捷列就選那格的鍵，不用開背包")
@@ -2008,10 +2013,28 @@ DoFish(hwnd, who := "") {
     if FindImage(hwnd, "fish_on", &fx, &fy)
         return true                                   ; 已經在釣了
     wx := N("Fish.WaterX", 0), wy := N("Fish.WaterY", 0)
+    auto := N("Fish.AutoWater", 1) = 1
     if wx <= 0 || wy <= 0 {
-        Log(who "⚠ 還沒設定水面位置（到「⑧ 釣魚」點選位置）")
-        return false
+        if !auto || !FindWater(hwnd, &wx, &wy) {
+            Log(who "⚠ 找不到水面（到「⑧ 釣魚」點選水面）")
+            return false
+        }
+        Log(who "自動找到水面 " wx "," wy)
     }
+    if CastAt(hwnd, wx, wy, who)
+        return true
+    ; 固定位置沒成功 → 找附近的藍色水面再試一次
+    ax := 0, ay := 0
+    if auto && FileExist(ImgPath("fish_on")) && FindWater(hwnd, &ax, &ay) && (Abs(ax - wx) > 20 || Abs(ay - wy) > 20) {
+        Log(who "改點自動找到的水面 " ax "," ay)
+        return CastAt(hwnd, ax, ay, who)
+    }
+    return false
+}
+
+; 使用釣竿 → 點水面 → 確認
+CastAt(hwnd, wx, wy, who) {
+    fx := 0, fy := 0
     rodKey := Trim(C("Fish.RodKey", ""))
     bagKey := C("Fish.BagKey", "Tab")
     bagOpened := false
@@ -2061,6 +2084,75 @@ DoFish(hwnd, who := "") {
     }
     Log(who "點了水面，但沒看到釣魚中圖標（水面位置對嗎？）")
     return false
+}
+
+; 在角色附近找水面顏色（由中間往外擴大找，避開上方和下方介面）
+FindWater(hwnd, &wx, &wy) {
+    color := C("Fish.WaterColor", "0x2AA8C8"), var := N("Fish.WaterVar", 35)
+    try WinGetClientPos(, , &w, &h, "ahk_id " hwnd)
+    catch
+        return false
+    cx := w // 2, cy := h // 2
+    top := Round(h * 0.10), bot := Round(h * 0.72)
+    loop 7 {
+        r := A_Index * 70
+        x1 := Max(0, cx - Round(r * 1.6)), x2 := Min(w - 1, cx + Round(r * 1.6))
+        y1 := Max(top, cy - r), y2 := Min(bot, cy + r)
+        fx := 0, fy := 0
+        if PixelSearch(&fx, &fy, x1, y1, x2, y2, color, var) && IsWaterAt(fx + 8, fy + 8, color, var) {
+            wx := fx + 8, wy := fy + 8
+            return true
+        }
+        if PixelSearch(&fx, &fy, x2, y2, x1, y1, color, var) && IsWaterAt(fx - 8, fy - 8, color, var) {
+            wx := fx - 8, wy := fy - 8
+            return true
+        }
+    }
+    return false
+}
+
+; 確認這附近一整片都是水的顏色（不是單一個藍點）
+IsWaterAt(x, y, color, var) {
+    for d in [[0, 0], [12, 0], [-12, 0], [0, 10], [0, -10]] {
+        try c := PixelGetColor(x + d[1], y + d[2])
+        catch
+            return false
+        if !ColorNear(c, color, var + 10)
+            return false
+    }
+    return true
+}
+
+ColorNear(c1, c2, var) {
+    c1 := Integer(c1), c2 := Integer(c2)
+    return Abs(((c1 >> 16) & 255) - ((c2 >> 16) & 255)) <= var
+        && Abs(((c1 >> 8) & 255) - ((c2 >> 8) & 255)) <= var
+        && Abs((c1 & 255) - (c2 & 255)) <= var
+}
+
+; 點選水面：記住位置，也記住那一點的顏色（給自動找水面用）
+PickWater(ex, ey, ec, *) {
+    if Running {
+        MsgBox "請先按「停止」再點選。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    hwnd := AnyGameWindow()
+    if !hwnd {
+        MsgBox "找不到遊戲視窗。", APP, "Icon!"
+        return
+    }
+    G.Hide()
+    pt := PickPoint(hwnd)
+    if pt {
+        ActivateGame(hwnd)
+        MoveMouseAway()
+        Sleep 300
+        try ec.Value := PixelGetColor(pt.x, pt.y)
+        ex.Value := pt.x, ey.Value := pt.y
+        Log("已記住水面 X=" pt.x " Y=" pt.y "，顏色 " ec.Value)
+    }
+    G.Show()
 }
 
 CheckFishing(a) {
