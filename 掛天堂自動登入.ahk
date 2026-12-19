@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.4.3
+;@Ahk2Exe-SetVersion 1.5.0
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.4.3"
+global APP_VERSION := "1.5.0"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -65,6 +65,9 @@ global DEFAULTS := Map(
     "Fish.WaterVar", "30",
     "Fish.WalkDir", "下",
     "Fish.WalkSteps", "6",
+    "Shop.Key", "F8",
+    "Shop.Price", "99999999",
+    "Shop.BagKey", "Tab",
     "Game.GameExe", "",
     "Game.ProcessName", "",
     "Game.UseLauncher", "0",
@@ -139,7 +142,7 @@ BuildGui() {
     G.OnEvent("Close", OnClose)
     G.OnEvent("Size", OnGuiSize)
 
-    tab := G.Add("Tab3", "x10 y10 w600 h375", ["① 基本", "② 登入器", "③ 帳號", "④ 座標", "⑤ 辨識", "⑥ 進階", "⑦ 定時按鍵", "⑧ 釣魚"])
+    tab := G.Add("Tab3", "x10 y10 w600 h375", ["① 基本", "② 登入器", "③ 帳號", "④ 座標", "⑤ 辨識", "⑥ 進階", "⑦ 定時", "⑧ 釣魚", "⑨ 擺攤"])
 
     ; ---------------- ① 基本設定 ----------------
     tab.UseTab(1)
@@ -406,6 +409,34 @@ BuildGui() {
     G.Add("Text", "x325 y330 w270 c808080", "次找水池（0＝不走）")
     G.Add("Text", "x30 y355 w570 c808080", "釣魚的帳號建議也勾「掛機後不要縮小視窗」，縮小的視窗每次檢查都要先打開。")
 
+    ; ---------------- ⑨ 擺攤 ----------------
+    tab.UseTab(9)
+    G.Add("Text", "x25 y45 w570 c404040", "帳號設定勾「🏪 自動擺攤」的帳號：進遊戲後按商店鍵、點背包裡的道具、輸入價格、按確認開攤。`n角色要站在綠色草坪上、旁邊一格沒有人（登出時站好位置，重登會在原地）。")
+    simgs := [
+        ["shop_item",  "要賣的道具",   "打開背包，只框住要賣的那個道具圖示（數字不要框進去）"],
+        ["shop_price", "價格欄",       "點道具後跳出「提醒」視窗，框住 − 999,999,999 + 那一整條"],
+        ["shop_ok",    "確認按鈕",     "框住橘色的「確認」按鈕（價格視窗和個人商店的確認一樣，框一次就好）"]
+    ]
+    y := 92
+    for it in simgs {
+        G.Add("Text", "x30 y" (y + 3) " w140", it[2])
+        st := G.Add("Text", "x170 y" (y + 3) " w110", "")
+        ImgStatus[it[1]] := st
+        G.Add("Button", "x285 y" y " w100", "框選截圖").OnEvent("Click", PickImage.Bind(it[1]))
+        G.Add("Button", "x390 y" y " w70", "查看").OnEvent("Click", ViewImage.Bind(it[1]))
+        G.Add("Button", "x465 y" y " w70", "刪除").OnEvent("Click", DeleteImage.Bind(it[1]))
+        G.Add("Text", "x50 y" (y + 29) " w540 c808080", it[3])
+        y += 54
+    }
+    G.Add("Text", "x30 y262 w90", "商店鍵")
+    Reg("Shop.Key", G.Add("ComboBox", "x110 y258 w70", ["F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]), "combo")
+    G.Add("Text", "x200 y262 w50", "價格")
+    Reg("Shop.Price", G.Add("Edit", "x245 y258 w110 Number"))
+    G.Add("Text", "x370 y262 w60", "背包鍵")
+    Reg("Shop.BagKey", G.Add("ComboBox", "x430 y258 w70", ["Tab", "I", "^I"]), "combo")
+    G.Add("Button", "x420 y295 w165 h30", "🏪 測試擺攤").OnEvent("Click", TestShop)
+    G.Add("Text", "x30 y300 w380 c808080", "擺攤失敗（位置被佔、旁邊有人）會每 2 分鐘再試，`n最多 5 次。")
+
     ; ---------------- 下方控制區 ----------------
     tab.UseTab()
     G.SetFont("s11 bold")
@@ -568,9 +599,9 @@ PickWindowProcess() {
 }
 
 ; ---------------- 帳號清單 ----------------
-NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1, noMin := 0, death := 0, bless := "", fish := 0) {
+NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1, noMin := 0, death := 0, bless := "", fish := 0, shop := 0) {
     return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio, soul: soul, hunt: hunt, noMin: noMin
-        , fish: fish, lastFishCheck: 0, fishFails: 0
+        , fish: fish, lastFishCheck: 0, fishFails: 0, shop: shop, shopDone: false, shopTries: 0, shopRetryAt: 0
         , deathWatch: death, lastDeathCheck: 0, pendingRevive: false, reviveAt: 0, bless: bless
         , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
         , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
@@ -585,6 +616,7 @@ ResetRuntime(a) {
     a.hwnd := 0, a.state := "none", a.afk := false, a.attempts := 0
     a.pendingAfk := false, a.ingameSeen := false, a.ingameDebug := false, a.pid := 0, a.waitDebug := false
     a.pendingRevive := false, a.lastDeathCheck := 0, a.lastFishCheck := 0, a.fishFails := 0
+    a.shopDone := false, a.shopTries := 0, a.shopRetryAt := 0
     a.cooldownUntil := 0, a.nextCheck := 0, a.lastKnown := A_TickCount
 }
 
@@ -608,7 +640,7 @@ RefreshLV() {
     }
 }
 
-CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功") (a.noMin ? "｜不縮小" : "") (a.deathWatch ? "｜監測死亡" : "") (a.bless != "" ? "｜加護" a.bless : "") (a.fish ? "｜🎣釣魚" : "")
+CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功") (a.noMin ? "｜不縮小" : "") (a.deathWatch ? "｜監測死亡" : "") (a.bless != "" ? "｜加護" a.bless : "") (a.fish ? "｜🎣釣魚" : "") (a.shop ? "｜🏪擺攤" : "")
 
 LVCheck(ctrl, item, checked) {
     if Refreshing || item < 1 || item > Accounts.Length
@@ -657,8 +689,10 @@ EditAccount(idx) {
     dlg.Add("Text", "x210 y311 w160 c808080", "個（空白＝不檢查）")
     eFish := dlg.Add("Checkbox", "x15 y340 w340", "🎣 自動釣魚（不練功，改用「⑧ 釣魚」的設定釣魚）")
     eFish.Value := src.fish ? 1 : 0
-    ok := dlg.Add("Button", "x135 y374 w95 Default", "確定")
-    cancel := dlg.Add("Button", "x240 y374 w95", "取消")
+    eShop := dlg.Add("Checkbox", "x15 y366 w340", "🏪 自動擺攤（不練功，改用「⑨ 擺攤」的設定開攤）")
+    eShop.Value := src.shop ? 1 : 0
+    ok := dlg.Add("Button", "x135 y400 w95 Default", "確定")
+    cancel := dlg.Add("Button", "x240 y400 w95", "取消")
 
     SaveIt(*) {
         n := Trim(eName.Value), u := Trim(eUser.Value), p := ePass.Value
@@ -681,9 +715,9 @@ EditAccount(idx) {
         if idx {
             src.name := n, src.user := u, src.pass := p, src.charX := eCX.Value, src.charY := eCY.Value
             src.prio := ePrio.Value, src.soul := eSoul.Value, src.hunt := eHunt.Value, src.noMin := eNoMin.Value
-            src.deathWatch := eDeath.Value, src.bless := eBless.Value, src.fish := eFish.Value
+            src.deathWatch := eDeath.Value, src.bless := eBless.Value, src.fish := eFish.Value, src.shop := eShop.Value
         } else
-            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value, eNoMin.Value, eDeath.Value, eBless.Value, eFish.Value))
+            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value, eNoMin.Value, eDeath.Value, eBless.Value, eFish.Value, eShop.Value))
         RefreshLV()
         GuiToCfg()
         SaveConfig()
@@ -1388,6 +1422,20 @@ Step(a) {
                         return
                     }
                 }
+                ; 自動擺攤：沒擺成功就每 2 分鐘再試，最多 5 次
+                if a.shop && !a.shopDone && a.shopTries < 5 && A_TickCount > a.shopRetryAt {
+                    a.shopTries++
+                    a.shopRetryAt := A_TickCount + 120000
+                    AccLog(a, "再試一次擺攤（第 " a.shopTries " 次）")
+                    a.shopDone := DoShop(a.hwnd, "[" a.name "] ")
+                    if !a.shopDone && a.shopTries >= 5
+                        AccLog(a, "⚠ 擺攤試了 5 次都沒成功，請手動看一下位置")
+                    if a.noMin = 0 && N("AFK.Minimize", 1) = 1 {
+                        Tag(a, true)
+                        try WinMinimize("ahk_id " a.hwnd)
+                    }
+                    return
+                }
                 ; 自動釣魚：每隔一段時間看釣魚中圖標還在不在
                 if a.fish && A_TickCount - a.lastFishCheck > Max(20, N("Fish.CheckSec", 60)) * 1000 {
                     a.lastFishCheck := A_TickCount
@@ -1859,7 +1907,12 @@ PressAfk(a) {
     }
     a.afk := true, a.attempts := 0
     AccLog(a, "已按 " key "，補血程式啟動")
-    if a.fish {
+    if a.shop {
+        Sleep 1000
+        a.shopTries := 1
+        a.shopDone := DoShop(a.hwnd, "[" a.name "] ")
+        a.shopRetryAt := A_TickCount + 120000
+    } else if a.fish {
         Sleep 1000
         DoFish(a.hwnd, "[" a.name "] ")
         a.lastFishCheck := A_TickCount
@@ -2251,6 +2304,136 @@ TestFish(*) {
     G.Show()
     RefreshImgStatus()
     MsgBox ok ? "🎣 釣魚成功開始！" : "沒有成功，請看下面的紀錄。", APP
+}
+
+; =====================================================================
+;  自動擺攤：商店鍵 → 點背包道具 → 輸入價格 → 確認 → 個人商店確認
+; =====================================================================
+ClickImg(hwnd, name, count := 1) {
+    fx := 0, fy := 0
+    if !FindImage(hwnd, name, &fx, &fy)
+        return false
+    sz := ImgSize(ImgPath(name))
+    cx := fx + sz.w // 2, cy := fy + sz.h // 2
+    loop count {
+        Click(cx " " cy)
+        if A_Index < count
+            Sleep 80
+    }
+    Sleep 150
+    MoveMouseAway()
+    return true
+}
+
+WaitImg(hwnd, name, ms) {
+    end := A_TickCount + ms
+    loop {
+        fx := 0, fy := 0
+        if FindImage(hwnd, name, &fx, &fy)
+            return true
+        if A_TickCount >= end
+            return false
+        Sleep 300
+    }
+}
+
+DoShop(hwnd, who := "") {
+    if !hwnd || !WinExist("ahk_id " hwnd)
+        return false
+    for nm in ["shop_item", "shop_price", "shop_ok"] {
+        if !FileExist(ImgPath(nm)) {
+            Log(who "⚠ 擺攤還沒截好圖（到「⑨ 擺攤」把三張圖都框選好）")
+            return false
+        }
+    }
+    try {
+        if WinGetMinMax("ahk_id " hwnd) = -1 {
+            WinRestore("ahk_id " hwnd)
+            Sleep 1500
+        }
+    }
+    ActivateGame(hwnd)
+    MoveMouseAway()
+    Sleep 500
+    bagKey := C("Shop.BagKey", "Tab")
+    ; 1) 開個人商店
+    PressKey("{" C("Shop.Key", "F8") "}")
+    Sleep 1500
+    ; 2) 背包沒開就打開
+    if !WaitImg(hwnd, "shop_item", 500) {
+        PressKey("{" bagKey "}")
+        Sleep 1200
+        MoveMouseAway()
+        if !WaitImg(hwnd, "shop_item", 2000) {
+            Log(who "背包裡找不到要賣的道具")
+            PressKey("{Esc}")
+            return false
+        }
+    }
+    ; 3) 點道具 → 等價格視窗
+    ClickImg(hwnd, "shop_item")
+    if !WaitImg(hwnd, "shop_price", 2000) {
+        ClickImg(hwnd, "shop_item", 2)            ; 點一下沒反應就點兩下
+        if !WaitImg(hwnd, "shop_price", 2000) {
+            Log(who "點了道具沒跳出價格視窗（個人商店沒打開？位置要在草坪上、旁邊不能有人）")
+            PressKey("{Esc}")
+            return false
+        }
+    }
+    ; 4) 輸入價格
+    fx := 0, fy := 0
+    FindImage(hwnd, "shop_price", &fx, &fy)
+    sz := ImgSize(ImgPath("shop_price"))
+    Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+    Sleep 250
+    PressKey("^a")
+    Sleep 100
+    PressKey("{End}{BackSpace 15}")
+    Sleep 100
+    TypeText(C("Shop.Price", "99999999"))
+    Sleep 400
+    MoveMouseAway()
+    ; 5) 一路按確認，直到確認按鈕都消失（價格視窗 → 個人商店 → 再確認）
+    clicks := 0
+    loop 4 {
+        if !WaitImg(hwnd, "shop_ok", 1500)
+            break
+        ClickImg(hwnd, "shop_ok")
+        clicks++
+        Sleep 1200
+    }
+    MoveMouseAway()
+    Sleep 500
+    if clicks >= 2 && !FindImage(hwnd, "shop_ok") {
+        Log(who "🏪 擺攤完成（價格 " C("Shop.Price", "99999999") "）")
+        return true
+    }
+    Log(who "擺攤沒完成（確認按了 " clicks " 次）")
+    PressKey("{Esc}")
+    return false
+}
+
+TestShop(*) {
+    if Running {
+        MsgBox "請先按「停止」再測試。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    SaveConfig()
+    if MsgBox("角色先站到草坪上、旁邊一格沒有人。`n按「確定」後，3 秒內在要測試的遊戲視窗上點一下。", APP, "OKCancel Iconi") != "OK"
+        return
+    G.Hide()
+    Sleep 3000
+    hwnd := WinExist("A")
+    p := C("Game.ProcessName")
+    ok := false
+    if hwnd && p != "" && WinGetProcessName("ahk_id " hwnd) = p
+        ok := DoShop(hwnd, "[測試] ")
+    else
+        Log("[測試] 目前不是遊戲視窗，取消")
+    G.Show()
+    RefreshImgStatus()
+    MsgBox ok ? "🏪 擺攤完成！" : "沒有成功，請看下面的紀錄。", APP
 }
 
 ; 缺少的內建圖片自動從 GitHub 下載（新電腦或新功能用）
@@ -3062,7 +3245,7 @@ LoadConfig() {
         u := C(s "Username")
         if u = ""
             continue
-        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1), N(s "NoMinimize", 0), N(s "DeathWatch", 0), C(s "Bless", ""), N(s "Fish", 0)))
+        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1), N(s "NoMinimize", 0), N(s "DeathWatch", 0), C(s "Bless", ""), N(s "Fish", 0), N(s "Shop", 0)))
     }
     ; 舊版單帳號設定自動搬過來
     if Accounts.Length = 0 && C("Account.Username") != ""
@@ -3088,7 +3271,7 @@ SaveConfig() {
         enc := a.pass = "" ? "" : DpapiEncrypt(a.pass)
         txt .= "`r`n[Account" i "]`r`nName=" a.name "`r`nUsername=" a.user
             . "`r`nPassword=" (enc != "" ? "dpapi:" enc : a.pass)
-            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nNoMinimize=" (a.noMin ? 1 : 0) "`r`nDeathWatch=" (a.deathWatch ? 1 : 0) "`r`nBless=" a.bless "`r`nFish=" (a.fish ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
+            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nNoMinimize=" (a.noMin ? 1 : 0) "`r`nDeathWatch=" (a.deathWatch ? 1 : 0) "`r`nBless=" a.bless "`r`nFish=" (a.fish ? 1 : 0) "`r`nShop=" (a.shop ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
     }
     try {
         fo := FileOpen(CFG_FILE, "w", "UTF-8")
