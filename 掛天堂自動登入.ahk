@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.3.6
+;@Ahk2Exe-SetVersion 1.3.7
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.3.6"
+global APP_VERSION := "1.3.7"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2201,8 +2201,6 @@ ToggleTimers() {
         Log("▶ 定時按鍵開始")
         if !Running
             SetTimer TimerOnlyTick, 1000
-        if N("General.MinimizeOnStart", 1) = 1
-            HideToTray()
     } else {
         BtnTimers.Text := "▶ 開始定時按鍵"
         SetTimer TimerOnlyTick, 0
