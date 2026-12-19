@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.1
+;@Ahk2Exe-SetVersion 1.5.2
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.1"
+global APP_VERSION := "1.5.2"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -58,7 +58,7 @@ global DEFAULTS := Map(
     "General.AutoStart", "0",
     "General.MinimizeOnStart", "1",
     "Timers.Hotkey", "F1",
-    "Fish.CheckSec", "60",
+    "Fish.CheckSec", "900",
     "Fish.BagKey", "Tab",
     "Fish.AutoWater", "1",
     "Fish.WaterColor", "0x05727F",
@@ -68,6 +68,7 @@ global DEFAULTS := Map(
     "Shop.Key", "F8",
     "Shop.Price", "99999999",
     "Shop.BagKey", "Tab",
+    "Shop.MoveToGrass", "1",
     "Game.GameExe", "",
     "Game.ProcessName", "",
     "Game.UseLauncher", "0",
@@ -441,7 +442,7 @@ BuildGui() {
     G.Add("Button", "x390 y294 w70", "清除").OnEvent("Click", ClearCoord.Bind(ssx, ssy))
     G.Add("Text", "x50 y321 w540 c808080", "按 F8 打開個人商店後，點「販售」右邊第一個黑色格子（道具會拖到這裡）")
     G.Add("Button", "x420 y342 w165 h28", "🏪 測試擺攤").OnEvent("Click", TestShop)
-    G.Add("Text", "x30 y347 w385 c808080", "失敗（位置被佔、旁邊有人）每 2 分鐘再試，最多 5 次")
+    Reg("Shop.MoveToGrass", G.Add("Checkbox", "x30 y347 w385", "不在空的草坪上（或旁邊有人）就自動走到附近空草坪"), "check")
 
     ; ---------------- 下方控制區 ----------------
     tab.UseTab()
@@ -2358,7 +2359,132 @@ DragItem(x1, y1, x2, y2) {
     MoveMouseAway()
 }
 
+; 擺攤：先確認站在空的草坪上，不是就走過去；失敗換一塊草坪再試
 DoShop(hwnd, who := "") {
+    if !hwnd || !WinExist("ahk_id " hwnd)
+        return false
+    try {
+        if WinGetMinMax("ahk_id " hwnd) = -1 {
+            WinRestore("ahk_id " hwnd)
+            Sleep 1500
+        }
+    }
+    move := N("Shop.MoveToGrass", 1) = 1
+    loop (move ? 3 : 1) {
+        if move {
+            ActivateGame(hwnd)
+            MoveMouseAway()
+            Sleep 400
+            g := GrabClient(hwnd)
+            if g && (A_Index > 1 || !OnClearGrass(g)) {
+                gx := 0, gy := 0
+                if FindGrassSpot(g, A_Index - 1, &gx, &gy) {
+                    Log(who "走到附近空的草坪 " gx "," gy)
+                    Click(gx " " gy)
+                    Sleep 3500
+                    MoveMouseAway()
+                } else
+                    Log(who "附近找不到空的草坪")
+            }
+        }
+        if DoShopOnce(hwnd, who)
+            return true
+    }
+    return false
+}
+
+; ---- 草坪判斷（一次截下整個畫面再讀顏色，比較快） ----
+GrabClient(hwnd) {
+    try WinGetClientPos(&x, &y, &w, &h, "ahk_id " hwnd)
+    catch
+        return 0
+    if w < 100 || h < 100
+        return 0
+    hdc := DllCall("GetDC", "ptr", 0, "ptr")
+    mdc := DllCall("CreateCompatibleDC", "ptr", hdc, "ptr")
+    bi := Buffer(40, 0)
+    NumPut("uint", 40, bi, 0), NumPut("int", w, bi, 4), NumPut("int", -h, bi, 8)
+    NumPut("ushort", 1, bi, 12), NumPut("ushort", 32, bi, 14)
+    pBits := 0
+    hbm := DllCall("CreateDIBSection", "ptr", mdc, "ptr", bi, "uint", 0, "ptr*", &pBits, "ptr", 0, "uint", 0, "ptr")
+    obm := DllCall("SelectObject", "ptr", mdc, "ptr", hbm, "ptr")
+    DllCall("BitBlt", "ptr", mdc, "int", 0, "int", 0, "int", w, "int", h, "ptr", hdc, "int", x, "int", y, "uint", 0x00CC0020)
+    buf := Buffer(w * h * 4)
+    DllCall("RtlMoveMemory", "ptr", buf, "ptr", pBits, "uptr", w * h * 4)
+    DllCall("SelectObject", "ptr", mdc, "ptr", obm)
+    DllCall("DeleteObject", "ptr", hbm)
+    DllCall("DeleteDC", "ptr", mdc)
+    DllCall("ReleaseDC", "ptr", 0, "ptr", hdc)
+    return {buf: buf, w: w, h: h}
+}
+
+; 小區塊平均顏色是不是草（草：暗、偏黃綠、藍很少；石板路：亮、藍比較多；人物：顏色雜）
+GrassAt(g, x, y) {
+    r := 0, gg := 0, b := 0, n := 0
+    for d in [[0, 0], [-3, 0], [3, 0], [0, -2], [0, 2]] {
+        px := x + d[1], py := y + d[2]
+        if px < 0 || py < 0 || px >= g.w || py >= g.h
+            return false
+        c := NumGet(g.buf, (py * g.w + px) * 4, "uint")
+        r += (c >> 16) & 255, gg += (c >> 8) & 255, b += c & 255, n++
+    }
+    r //= n, gg //= n, b //= n
+    return b < 70 && gg >= b + 22 && (r + gg) // 2 < 140 && r < 160
+}
+
+; 一塊區域裡大部分都是草（沒有人、沒有石板路）
+AreaGrass(g, x, y, rx, ry) {
+    bad := 0
+    for dy in [-ry, -ry // 2, 0, ry // 2, ry]
+        for dx in [-rx, -rx // 2, 0, rx // 2, rx]
+            if !GrassAt(g, x + dx, y + dy) && ++bad > 2
+                return false
+    return true
+}
+
+; 角色（畫面正中間）四周是不是空的草坪
+OnClearGrass(g) {
+    cx := g.w // 2, cy := g.h // 2 + 5
+    bad := 0
+    for d in [[-60, 0], [60, 0], [0, -34], [0, 34], [-45, -24], [45, -24], [-45, 24], [45, 24]]
+        if !GrassAt(g, cx + d[1], cy + d[2]) && ++bad > 1
+            return false
+    return true
+}
+
+; 找附近空的草坪（skip：第幾個候選，失敗時換別塊）
+FindGrassSpot(g, skip, &gx, &gy) {
+    cx := g.w // 2, cy := g.h // 2
+    cands := []
+    y := Round(g.h * 0.18)
+    while y <= Round(g.h * 0.68) {
+        x := Round(g.w * 0.15)
+        while x <= Round(g.w * 0.80) {
+            d := Sqrt((x - cx) ** 2 + ((y - cy) * 2) ** 2)
+            if d > 70 && AreaGrass(g, x, y, 55, 30)
+                cands.Push([d, x, y])
+            x += 30
+        }
+        y += 24
+    }
+    if cands.Length = 0
+        return false
+    ; 由近到遠排序
+    loop cands.Length - 1 {
+        i := A_Index
+        loop cands.Length - i {
+            j := A_Index
+            if cands[j][1] > cands[j + 1][1] {
+                t := cands[j], cands[j] := cands[j + 1], cands[j + 1] := t
+            }
+        }
+    }
+    k := Min(cands.Length, 1 + skip * 4)
+    gx := cands[k][2], gy := cands[k][3]
+    return true
+}
+
+DoShopOnce(hwnd, who := "") {
     if !hwnd || !WinExist("ahk_id " hwnd)
         return false
     for nm in ["shop_item", "shop_price", "shop_ok"] {
@@ -3270,6 +3396,8 @@ LoadConfig() {
             }
         }
     }
+    if C("Fish.CheckSec") = "60"                 ; 舊預設 60 秒 → 改成 15 分鐘
+        CFG["Fish.CheckSec"] := "900"
     ; 舊版只有一個「開始遊戲按鈕」→ 搬到第 1 步
     if C("Launcher.Step1X") = "" && C("Launcher.StartBtnX") != "" {
         CFG["Launcher.Step1X"] := C("Launcher.StartBtnX")
