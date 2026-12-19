@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.8
+;@Ahk2Exe-SetVersion 1.5.9
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.8"
+global APP_VERSION := "1.5.9"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2623,6 +2623,11 @@ DoShopOnce(hwnd, who := "") {
         return 1
     }
     Log(who "擺攤沒完成（確認按了 " clicks " 次，確認按鈕圖認不到的話請重框）")
+    try {
+        WinGetClientPos(&dx, &dy, &dw, &dh, "ahk_id " hwnd)
+        SaveScreenRegion(dx, dy, dw, dh, ImgPath("debug_shop"))
+        Log(who "已存下當時畫面 img\debug_shop.png")
+    }
     PressKey("{Esc}")
     Sleep 300
     PressKey("{Esc}")
