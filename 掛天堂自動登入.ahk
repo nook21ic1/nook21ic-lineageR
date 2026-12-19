@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.3.1
+;@Ahk2Exe-SetVersion 1.3.2
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.3.1"
+global APP_VERSION := "1.3.2"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2177,43 +2177,71 @@ CleanupUpdateFile() {
 }
 
 ; ---------------- 定時按鍵 ----------------
-; 找一個時間到的規則執行（一次只做一個，避免卡住其他帳號）；有執行就回傳 true
+; 找一個時間到的規則執行（一次只做一個）；單點的規則優先，長壓的規則其次。有執行就回傳 true
 RunDueTimer() {
     global TimerNext
     if LaunchingAcc               ; 有帳號正在登入時先不按，避免干擾
         return false
-    now := A_TickCount
-    loop 8 {
-        ri := A_Index
-        k := "Timer" ri
-        if N(k ".Enabled") != 1
-            continue
-        key := Trim(C(k ".Key"))
-        iv := Max(5, N(k ".Interval", 60))
-        if key = ""
-            continue
-        who := Trim(C(k ".Account", "全部"))
-        for a in Accounts {
-            if !a.enabled || !a.afk || !a.hwnd || !WinExist("ahk_id " a.hwnd)
+    for wantHold in [false, true] {
+        loop 8 {
+            ri := A_Index
+            r := TimerRule(ri)
+            if !r || (r.hold > 0) != wantHold
                 continue
-            if who != "" && who != "全部" && who != a.name
-                continue
-            id := ri "|" a.name "|" key "|" iv
-            if !TimerNext.Has(id) {
-                TimerNext[id] := now + iv * 1000      ; 第一次：等一個間隔後才按
-                continue
+            for a in Accounts {
+                if !TimerAccountOk(a, r)
+                    continue
+                id := ri "|" a.name
+                now := A_TickCount
+                if !TimerNext.Has(id) {
+                    TimerNext[id] := now + r.iv * 1000      ; 第一次：等一個間隔後才按
+                    continue
+                }
+                if now < TimerNext[id]
+                    continue
+                DoTimerKey(a, r.key, r.hold, ri)
+                TimerNext[id] := A_TickCount + r.iv * 1000
+                return true
             }
-            if now < TimerNext[id]
-                continue
-            TimerNext[id] := now + iv * 1000
-            DoTimerKey(a, key, N(k ".Hold", 0))
-            return true
         }
     }
     return false
 }
 
-DoTimerKey(a, key, hold) {
+TimerRule(ri) {
+    k := "Timer" ri
+    if N(k ".Enabled") != 1
+        return 0
+    key := Trim(C(k ".Key"))
+    if key = ""
+        return 0
+    return {key: key, iv: Max(5, N(k ".Interval", 60)), hold: N(k ".Hold", 0), who: Trim(C(k ".Account", "全部"))}
+}
+
+TimerAccountOk(a, r) {
+    if !a.enabled || !a.afk || !a.hwnd || !WinExist("ahk_id " a.hwnd)
+        return false
+    return r.who = "" || r.who = "全部" || r.who = a.name
+}
+
+; 除了 exceptRi 這條規則以外，有沒有別的規則時間到了
+TimerDueExcept(exceptRi) {
+    now := A_TickCount
+    loop 8 {
+        ri := A_Index
+        if ri = exceptRi
+            continue
+        r := TimerRule(ri)
+        if !r
+            continue
+        for a in Accounts
+            if TimerAccountOk(a, r) && TimerNext.Has(ri "|" a.name) && now >= TimerNext[ri "|" a.name]
+                return true
+    }
+    return false
+}
+
+DoTimerKey(a, key, hold, ri := 0) {
     hwnd := a.hwnd
     wasMin := false
     try wasMin := (WinGetMinMax("ahk_id " hwnd) = -1)
@@ -2253,15 +2281,27 @@ DoTimerKey(a, key, hold) {
     if hold > 0 {
         ; 長壓：跟手指按住一樣，持續送「按下」，時間到才放開
         PressKey(mods "{" name " down}")
-        end := A_TickCount + hold * 1000
+        start := A_TickCount
+        end := start + hold * 1000
+        why := ""
         while A_TickCount < end {
             Sleep 50
-            if !WinActive("ahk_id " hwnd)
+            if ri && TimerDueExcept(ri) {           ; 別的規則時間到了 → 先放開，等一下再回來繼續
+                why := "，先去按別的視窗"
                 break
+            }
+            if !WinActive("ahk_id " hwnd) {
+                try WinActivate("ahk_id " hwnd)
+                Sleep 150
+                if !WinActive("ahk_id " hwnd) {
+                    why := "，視窗被切走了"
+                    break
+                }
+            }
             PressKey("{" name " down}")
         }
         PressKey("{" name " up}" StrReplace(mods, " down}", " up}"))
-        AccLog(a, "定時按鍵：長壓 " key " " hold " 秒")
+        AccLog(a, "定時按鍵：長壓 " key " " Round((A_TickCount - start) / 1000) " 秒" why)
     } else {
         PressKey(mods "{" name " down}")
         Sleep 80
