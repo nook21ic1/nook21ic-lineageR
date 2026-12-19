@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.5
+;@Ahk2Exe-SetVersion 1.5.6
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.5"
+global APP_VERSION := "1.5.6"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -271,9 +271,10 @@ BuildGui() {
         ["agree",      "同意書（選填）",   "例：「天堂使用者同意書」那排橘色標題"],
         ["login",      "登入畫面（必要）", "例：登入按鈕、帳號框旁的固定文字"],
         ["disconnect", "斷線提示（選填）", "例：斷線視窗上的文字或按鈕"],
-        ["ingame",     "遊戲中（建議）",   "例：血條外框、小地圖框、快捷列"]
+        ["ingame",     "遊戲中（建議）",   "例：血條外框、小地圖框、快捷列"],
+        ["popup_stat", "屬性點視窗（選填）", "跳出來會先按 Esc 關掉。例：框「詳細資訊 能力資訊」那排分頁"]
     ]
-    y := 95
+    y := 92
     for it in imgs {
         G.Add("Text", "x30 y" (y + 3) " w140", it[2])
         st := G.Add("Text", "x170 y" (y + 3) " w110", "")
@@ -281,14 +282,14 @@ BuildGui() {
         G.Add("Button", "x285 y" y " w100", "框選截圖").OnEvent("Click", PickImage.Bind(it[1]))
         G.Add("Button", "x390 y" y " w70", "查看").OnEvent("Click", ViewImage.Bind(it[1]))
         G.Add("Button", "x465 y" y " w70", "刪除").OnEvent("Click", DeleteImage.Bind(it[1]))
-        G.Add("Text", "x50 y" (y + 29) " w480 c808080", it[3])
-        y += 54
+        G.Add("Text", "x50 y" (y + 27) " w540 c808080", it[3])
+        y += 50
     }
-    G.Add("Text", "x30 y323 w110", "容許色差")
-    Reg("Images.Variation", G.Add("Edit", "x140 y320 w60 Number"))
+    G.Add("Text", "x30 y347 w110", "容許色差")
+    Reg("Images.Variation", G.Add("Edit", "x140 y344 w60 Number"))
     G.Add("UpDown", "Range0-255")
-    G.Add("Text", "x210 y323 w130 c808080", "認不到就調高")
-    G.Add("Button", "x370 y318 w165", "🔍 測試辨識").OnEvent("Click", TestDetect)
+    G.Add("Text", "x210 y347 w130 c808080", "認不到就調高")
+    G.Add("Button", "x370 y342 w165", "🔍 測試辨識").OnEvent("Click", TestDetect)
 
     ; ---------------- ⑥ 進階 ----------------
     tab.UseTab(6)
@@ -1900,6 +1901,7 @@ PressAfk(a) {
         return
     ActivateGame(a.hwnd)
     Sleep N("AFK.DelayBeforeKey", 2) * 1000
+    ClosePopups(a.hwnd, "[" a.name "] ")
     ; 魂體轉換要在 Home 之前開（Home 開補血程式後再按技能會卡住）
     if a.soul {
         EnableSoul(a)
@@ -2039,6 +2041,7 @@ HandleDeath(a) {
 AfterRevive(a) {
     ActivateGame(a.hwnd)
     Sleep 500
+    ClosePopups(a.hwnd, "[" a.name "] ")
     ; 不滅的加護用完 → 停在村莊不練功，避免死亡掉經驗
     noBless := (a.bless != "" && IsNumber(a.bless) && Integer(a.bless) <= 0)
     if !noBless && a.bless != "" && FileExist(ImgPath("bless")) {
@@ -2076,6 +2079,7 @@ DoFish(hwnd, who := "") {
     ActivateGame(hwnd)
     MoveMouseAway()
     Sleep 500
+    ClosePopups(hwnd, who)
     fx := 0, fy := 0
     if FindImage(hwnd, "fish_on", &fx, &fy)
         return true                                   ; 已經在釣了
@@ -2339,6 +2343,22 @@ WaitImg(hwnd, name, ms) {
     }
 }
 
+; 屬性點視窗（不小心按到會跳出來）擋住畫面 → 按 Esc 關掉
+ClosePopups(hwnd, who := "") {
+    if !FileExist(ImgPath("popup_stat"))
+        return
+    loop 3 {
+        MoveMouseAway()
+        fx := 0, fy := 0
+        if !FindImage(hwnd, "popup_stat", &fx, &fy)
+            return
+        if A_Index = 1
+            Log(who "看到屬性點視窗，先關掉")
+        PressKey("{Esc}")
+        Sleep 600
+    }
+}
+
 ; 在背包裡找圖：回傳 0＝本來就看得到、1＝按背包鍵打開後找到、-1＝找不到（背包維持原狀）
 BagFind(hwnd, name, bagKey) {
     MoveMouseAway()
@@ -2516,6 +2536,7 @@ DoShopOnce(hwnd, who := "") {
     ActivateGame(hwnd)
     MoveMouseAway()
     Sleep 500
+    ClosePopups(hwnd, who)
     bagKey := C("Shop.BagKey", "Tab")
     ; 1) 開個人商店
     PressKey("{" C("Shop.Key", "F8") "}")
@@ -2562,8 +2583,6 @@ DoShopOnce(hwnd, who := "") {
     Sleep 250
     EnsureEnglish(hwnd)                            ; 中文輸入法打數字會卡住 → 先切英文
     Sleep 200
-    PressKey("^a")
-    Sleep 100
     PressKey("{End}{BackSpace 15}")
     Sleep 100
     TypeText(C("Shop.Price", "99999999"))
