@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.2
+;@Ahk2Exe-SetVersion 1.5.3
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.2"
+global APP_VERSION := "1.5.3"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -414,7 +414,7 @@ BuildGui() {
     tab.UseTab(9)
     G.Add("Text", "x25 y45 w570 c404040", "帳號設定勾「🏪 自動擺攤」的帳號：進遊戲後按商店鍵、點背包裡的道具、輸入價格、按確認開攤。`n角色要站在綠色草坪上、旁邊一格沒有人（登出時站好位置，重登會在原地）。")
     simgs := [
-        ["shop_item",  "要賣的道具",   "打開背包，只框住要賣的那個道具圖示（數字不要框進去）"],
+        ["shop_item",  "要賣的道具",   "打開背包，只框道具本身的圖案（右下角的數量數字不要框進去）"],
         ["shop_price", "價格欄",       "道具拖到販售格子後跳出「提醒」視窗，框住 − 999,999,999 + 那一整條"],
         ["shop_ok",    "確認按鈕",     "框住橘色的「確認」按鈕（價格視窗和個人商店的確認一樣，框一次就好）"]
     ]
@@ -2121,18 +2121,13 @@ CastAt(hwnd, wx, wy, who) {
             Log(who "⚠ 還沒截「背包裡的釣竿」圖（到「⑧ 釣魚」框選截圖）")
             return false
         }
-        if !FindImage(hwnd, "fish_rod", &fx, &fy) {     ; 背包沒開 → 打開
-            PressKey("{" bagKey "}")
-            bagOpened := true
-            Sleep 1200
-            MoveMouseAway()
-            Sleep 200
-            if !FindImage(hwnd, "fish_rod", &fx, &fy) {
-                Log(who "背包裡找不到保羅的釣竿（圖示被捲到下面了？）")
-                PressKey("{" bagKey "}")
-                return false
-            }
+        r := BagFind(hwnd, "fish_rod", bagKey)
+        if r < 0 {
+            Log(who "背包裡找不到保羅的釣竿（圖示被捲到下面了？）")
+            return false
         }
+        bagOpened := (r = 1)                            ; 是程式打開的，釣完再關
+        FindImage(hwnd, "fish_rod", &fx, &fy)
         sz := ImgSize(rod)
         Click((fx + sz.w // 2) " " (fy + sz.h // 2))
         Sleep 80
@@ -2344,6 +2339,25 @@ WaitImg(hwnd, name, ms) {
     }
 }
 
+; 在背包裡找圖：回傳 0＝本來就看得到、1＝按背包鍵打開後找到、-1＝找不到（背包維持原狀）
+BagFind(hwnd, name, bagKey) {
+    MoveMouseAway()
+    if WaitImg(hwnd, name, 1500)
+        return 0
+    PressKey("{" bagKey "}")
+    Sleep 1200
+    MoveMouseAway()
+    if WaitImg(hwnd, name, 2000)
+        return 1
+    ; 按了還是找不到：背包可能本來就開著、剛剛被關掉了 → 再按一次
+    PressKey("{" bagKey "}")
+    Sleep 1200
+    MoveMouseAway()
+    if WaitImg(hwnd, name, 2000)
+        return 0
+    return -1
+}
+
 ; 慢慢拖曳（遊戲要看到滑鼠按住移動才算拖曳）
 DragItem(x1, y1, x2, y2) {
     MouseMove x1, y1, 0
@@ -2506,16 +2520,11 @@ DoShopOnce(hwnd, who := "") {
     ; 1) 開個人商店
     PressKey("{" C("Shop.Key", "F8") "}")
     Sleep 1500
-    ; 2) 背包沒開就打開
-    if !WaitImg(hwnd, "shop_item", 500) {
-        PressKey("{" bagKey "}")
-        Sleep 1200
-        MoveMouseAway()
-        if !WaitImg(hwnd, "shop_item", 2000) {
-            Log(who "背包裡找不到要賣的道具")
-            PressKey("{Esc}")
-            return false
-        }
+    ; 2) 背包沒開就打開（按了反而看不到 → 本來就開著，再按一次恢復）
+    if BagFind(hwnd, "shop_item", bagKey) < 0 {
+        Log(who "背包裡找不到要賣的道具（道具圖不要框到數量數字）")
+        PressKey("{Esc}")
+        return false
     }
     ; 3) 把道具拖到「販售」格子 → 等價格視窗
     sx := N("Shop.SlotX", 0), sy := N("Shop.SlotY", 0)
