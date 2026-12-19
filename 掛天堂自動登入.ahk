@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.6
+;@Ahk2Exe-SetVersion 1.5.7
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.6"
+global APP_VERSION := "1.5.7"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2404,24 +2404,42 @@ DoShop(hwnd, who := "") {
         }
     }
     move := N("Shop.MoveToGrass", 1) = 1
+    res := -1
     loop (move ? 3 : 1) {
+        if A_Index > 1 && res = 0              ; 價格視窗有出來＝位置沒問題，不用換地方
+            break
         if move {
             ActivateGame(hwnd)
             MoveMouseAway()
             Sleep 400
-            g := GrabClient(hwnd)
-            if g && (A_Index > 1 || !OnClearGrass(g)) {
+            ; 開攤前一定要站在空的草坪上：不是就走過去，走到了再確認一次（最多走 3 次）
+            tries := A_Index
+            loop 4 {
+                g := GrabClient(hwnd)
+                if !g
+                    break
+                if OnClearGrass(g) && !(tries > 1 && A_Index = 1) {
+                    Log(who "已站在空的草坪上")
+                    break
+                }
+                if A_Index = 4 {
+                    Log(who "⚠ 走了 3 次還是沒站到空的草坪")
+                    break
+                }
                 gx := 0, gy := 0
-                if FindGrassSpot(g, A_Index - 1, &gx, &gy) {
-                    Log(who "走到附近空的草坪 " gx "," gy)
-                    Click(gx " " gy)
-                    Sleep 3500
-                    MoveMouseAway()
-                } else
+                if !FindGrassSpot(g, (tries - 1) * 2 + A_Index - 1, &gx, &gy) {
                     Log(who "附近找不到空的草坪")
+                    break
+                }
+                Log(who "走到附近空的草坪 " gx "," gy)
+                Click(gx " " gy)
+                Sleep 3500
+                MoveMouseAway()
+                Sleep 300
             }
         }
-        if DoShopOnce(hwnd, who)
+        res := DoShopOnce(hwnd, who)
+        if res = 1
             return true
     }
     return false
@@ -2480,7 +2498,7 @@ AreaGrass(g, x, y, rx, ry) {
 OnClearGrass(g) {
     cx := g.w // 2, cy := g.h // 2 + 5
     bad := 0
-    for d in [[-60, 0], [60, 0], [0, -34], [0, 34], [-45, -24], [45, -24], [-45, 24], [45, 24]]
+    for d in [[-60, 0], [60, 0], [0, -34], [0, 34], [-45, -24], [45, -24], [-45, 24], [45, 24], [-90, 0], [90, 0], [0, 50]]
         if !GrassAt(g, cx + d[1], cy + d[2]) && ++bad > 1
             return false
     return true
@@ -2520,11 +2538,11 @@ FindGrassSpot(g, skip, &gx, &gy) {
 
 DoShopOnce(hwnd, who := "") {
     if !hwnd || !WinExist("ahk_id " hwnd)
-        return false
+        return 0
     for nm in ["shop_item", "shop_price", "shop_ok"] {
         if !FileExist(ImgPath(nm)) {
             Log(who "⚠ 擺攤還沒截好圖（到「⑨ 擺攤」把三張圖都框選好）")
-            return false
+            return 0
         }
     }
     try {
@@ -2545,14 +2563,14 @@ DoShopOnce(hwnd, who := "") {
     if BagFind(hwnd, "shop_item", bagKey) < 0 {
         Log(who "背包裡找不到要賣的道具（道具圖不要框到數量數字）")
         PressKey("{Esc}")
-        return false
+        return 0
     }
     ; 3) 把道具拖到「販售」格子 → 等價格視窗
     sx := N("Shop.SlotX", 0), sy := N("Shop.SlotY", 0)
     if sx <= 0 || sy <= 0 {
         Log(who "⚠ 還沒設定販售格子位置（到「⑨ 擺攤」點選位置）")
         PressKey("{Esc}")
-        return false
+        return 0
     }
     ok := false
     loop 2 {
@@ -2569,7 +2587,7 @@ DoShopOnce(hwnd, who := "") {
     if !ok {
         Log(who "道具拖過去沒跳出價格視窗（個人商店沒打開？位置要在草坪上、旁邊不能有人）")
         PressKey("{Esc}")
-        return false
+        return -1
     }
     ; 4) 輸入價格
     fx := 0, fy := 0
@@ -2601,11 +2619,13 @@ DoShopOnce(hwnd, who := "") {
     Sleep 500
     if clicks >= 2 && !FindImage(hwnd, "shop_ok") {
         Log(who "🏪 擺攤完成（價格 " C("Shop.Price", "99999999") "）")
-        return true
+        return 1
     }
-    Log(who "擺攤沒完成（確認按了 " clicks " 次）")
+    Log(who "擺攤沒完成（確認按了 " clicks " 次，確認按鈕圖認不到的話請重框）")
     PressKey("{Esc}")
-    return false
+    Sleep 300
+    PressKey("{Esc}")
+    return 0
 }
 
 TestShop(*) {
@@ -2768,6 +2788,12 @@ CaptureRect(hwnd, file) {
     r := DragSelect(cx, cy, cw, ch, "按住滑鼠左鍵拖曳，框出一小塊「固定不變」的畫面")
     if !r
         return false
+    ; 滑鼠移開再截（停在按鈕上，按鈕會變亮，之後就認不到）
+    CoordMode "Mouse", "Screen"
+    mx := (r.x - cx > 40) ? cx + 3 : cx + cw - 4
+    MouseMove mx, cy + ch - 4, 0
+    CoordMode "Mouse", "Client"
+    Sleep 400
     return SaveScreenRegion(r.x, r.y, r.w, r.h, file)
 }
 
