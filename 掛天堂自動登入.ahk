@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.0
+;@Ahk2Exe-SetVersion 1.6.1
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.0"
+global APP_VERSION := "1.6.1"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2081,7 +2081,7 @@ DoFish(hwnd, who := "") {
     Sleep 500
     ClosePopups(hwnd, who)
     fx := 0, fy := 0
-    if FindImage(hwnd, "fish_on", &fx, &fy)
+    if FindImage(hwnd, FishOnName(), &fx, &fy)
         return true                                   ; 已經在釣了
     wx := N("Fish.WaterX", 0), wy := N("Fish.WaterY", 0)
     auto := N("Fish.AutoWater", 1) = 1
@@ -2104,7 +2104,7 @@ DoFish(hwnd, who := "") {
         return true
     ; 固定位置沒成功 → 找附近的藍色水面再試一次
     ax := 0, ay := 0
-    if auto && FileExist(ImgPath("fish_on")) && FindWaterOrWalk(hwnd, &ax, &ay, who) && (Abs(ax - wx) > 20 || Abs(ay - wy) > 20) {
+    if auto && FileExist(ImgPath(FishOnName())) && FindWaterOrWalk(hwnd, &ax, &ay, who) && (Abs(ax - wx) > 20 || Abs(ay - wy) > 20) {
         Log(who "改點自動找到的水面 " ax "," ay)
         return CastAt(hwnd, ax, ay, who)
     }
@@ -2145,13 +2145,13 @@ CastAt(hwnd, wx, wy, who) {
         Sleep 600
         PressKey("{" bagKey "}")                     ; 關背包
     }
-    if !FileExist(ImgPath("fish_on")) {
+    if !FileExist(ImgPath(FishOnName())) {
         Log(who "🎣 已拋竿（沒有「釣魚中圖標」截圖，無法確認）")
         return true
     }
     loop 10 {
         Sleep 500
-        if FindImage(hwnd, "fish_on", &fx, &fy) {
+        if FindImage(hwnd, FishOnName(), &fx, &fy) {
             Log(who "🎣 開始釣魚")
             return true
         }
@@ -2261,17 +2261,27 @@ PickWater(ex, ey, ec, *) {
     G.Show()
 }
 
+; 釣魚中圖標：截圖框太大（含會變的數字、藍條）就改用只有沙漏和袋子的小圖
+FishOnName() {
+    f := ImgPath("fish_on")
+    if FileExist(f) && ImgSize(f).w <= 150
+        return "fish_on"
+    if FileExist(ImgPath("fish_on_icon"))
+        return "fish_on_icon"
+    return "fish_on"
+}
+
 CheckFishing(a) {
-    if !FileExist(ImgPath("fish_on"))
+    if !FileExist(ImgPath(FishOnName()))
         return
     minimized := false
     try minimized := (WinGetMinMax("ahk_id " a.hwnd) = -1)
     fx := 0, fy := 0
-    if !minimized && FindInWindowNoActivate(a.hwnd, ImgPath("fish_on"), &fx, &fy) {
+    if !minimized && FindInWindowNoActivate(a.hwnd, ImgPath(FishOnName()), &fx, &fy) {
         a.fishFails := 0
         return
     }
-    ; 可能被別的視窗擋住、縮小，或真的停了 → 叫到前面再確認，停了就重釣
+    ; 可能被別的視窗擋住、縮小，或真的停了 → 叫到前面再確認（看到圖標就不找水面），停了就重釣
     if DoFish(a.hwnd, "[" a.name "] ")
         a.fishFails := 0
     else {
@@ -2678,7 +2688,7 @@ TestShop(*) {
 
 ; 缺少的內建圖片自動從 GitHub 下載（新電腦或新功能用）
 EnsureDefaultImages() {
-    for name in ["death", "btn_Death_Reconnect", "bless", "skill_soul_off", "skill_soul_off2", "skill_soul_on", "shop_ok2"] {
+    for name in ["death", "btn_Death_Reconnect", "bless", "skill_soul_off", "skill_soul_off2", "skill_soul_on", "shop_ok2", "fish_on_icon"] {
         f := ImgPath(name)
         if FileExist(f)
             continue
