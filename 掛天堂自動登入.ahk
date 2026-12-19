@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.3.2
+;@Ahk2Exe-SetVersion 1.3.3
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,14 +39,14 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.3.2"
+global APP_VERSION := "1.3.3"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
 global IMG_DIR := A_ScriptDir "\img"
 global CFG := Map()
 CFG.CaseSense := false
-global TimerAccountBoxes := [], TimerNext := Map()
+global TimerAccountBoxes := [], TimerNext := Map(), TimersOn := false, BtnTimers := 0
 global Fields := [], ImgStatus := Map(), LauncherCtrls := [], TargetStatus := Map(), TargetLabel := Map()
 global Accounts := []
 global G := 0, LogBox := 0, StatusText := 0, BtnStart := 0, BtnStop := 0, LV := 0
@@ -116,7 +116,11 @@ if N("General.AutoStart") = 1 && Validate() = ""
     StartMonitor()
 
 ; F12 緊急停止（不用也沒關係）
-$F12:: StopMonitor()
+$F12:: {
+    StopMonitor()
+    if TimersOn
+        ToggleTimers()
+}
 
 ; =====================================================================
 ;  介面
@@ -319,7 +323,11 @@ BuildGui() {
 
     ; ---------------- ⑦ 定時按鍵 ----------------
     tab.UseTab(7)
-    G.Add("Text", "x25 y45 w570 c404040", "掛機中的帳號，每隔一段時間自動按一個鍵。「長壓」填 0＝點一下，填 3＝按住 3 秒再放開。`n縮小中的視窗會先打開、按完再縮小回去。")
+    G.Add("Text", "x25 y45 w400 c404040", "每隔一段時間自動按鍵。「長壓」填 0＝點一下，`n填 3＝按住 3 秒再放開。縮小的視窗會先打開、按完再縮小。")
+    G.SetFont("s11 bold")
+    BtnTimers := G.Add("Button", "x430 y40 w170 h42", "▶ 開始定時按鍵")
+    G.SetFont("s10 norm")
+    BtnTimers.OnEvent("Click", (*) => ToggleTimers())
     G.SetFont("s9")
     G.Add("Text", "x25 y88 w40 c606060", "啟用")
     G.Add("Text", "x70 y88 w170 c606060", "帳號（全部或帳號名稱）")
@@ -365,6 +373,7 @@ BuildGui() {
     A_TrayMenu.Delete()
     A_TrayMenu.Add("顯示視窗", (*) => ShowFromTray())
     A_TrayMenu.Add("停止監控", (*) => StopMonitor())
+    A_TrayMenu.Add("定時按鍵 開／關", (*) => ToggleTimers())
     A_TrayMenu.Add("結束", (*) => OnClose())
     A_TrayMenu.Default := "顯示視窗"
     A_TrayMenu.ClickCount := 1          ; 點一下系統列圖示就打開
@@ -1025,11 +1034,11 @@ SetStatus(msg) {
                     on++
             }
         }
-        StatusText.Value := "● 監控中（掛機中 " on " / " tot "）｜ " msg
+        StatusText.Value := "● 監控中（掛機中 " on " / " tot "）" (TimersOn ? "＋定時按鍵" : "") "｜ " msg
         StatusText.SetFont("c008000")
     } else {
-        StatusText.Value := "○ 已停止 ｜ " msg
-        StatusText.SetFont("c606060")
+        StatusText.Value := (TimersOn ? "● 定時按鍵中" : "○ 已停止") " ｜ " msg
+        StatusText.SetFont(TimersOn ? "c008000" : "c606060")
     }
 }
 
@@ -1130,6 +1139,8 @@ StopMonitor() {
     LaunchingAcc := 0
     SetTimer Tick, 0
     BtnStart.Enabled := true, BtnStop.Enabled := false
+    if TimersOn
+        SetTimer TimerOnlyTick, 1000       ; 定時按鍵繼續單獨跑
     Log("■ 已停止監控")
 }
 
@@ -1190,13 +1201,13 @@ Tick() {
             ResetRuntime(stuckAcc)
         stuckAcc.nextCheck := A_TickCount + 15000      ; 先讓下一個帳號登，等一下再回來重試
     }
-    if WinActive("ahk_id " G.Hwnd) && A_TimeIdlePhysical < 15000 {
-        SetStatus("你正在操作設定視窗，暫不切換遊戲")
+    if WinActive("ahk_id " G.Hwnd) && A_TimeIdlePhysical < 3000 {
+        SetStatus("你正在操作設定視窗，停手 3 秒後繼續")
         return
     }
     Busy := true
     try {
-        if RunDueTimer() {
+        if TimersOn && RunDueTimer() {
             Busy := false
             return
         }
@@ -2177,6 +2188,43 @@ CleanupUpdateFile() {
 }
 
 ; ---------------- 定時按鍵 ----------------
+; 定時按鍵開關：不用開監控也能用（會用視窗標題的【名稱】找到帳號）
+ToggleTimers() {
+    global TimersOn, TimerNext
+    TimersOn := !TimersOn
+    if TimersOn {
+        GuiToCfg()
+        SaveConfig()
+        TimerNext := Map()
+        BtnTimers.Text := "■ 停止定時按鍵"
+        Log("▶ 定時按鍵開始")
+        if !Running
+            SetTimer TimerOnlyTick, 1000
+        if N("General.MinimizeOnStart", 1) = 1
+            HideToTray()
+    } else {
+        BtnTimers.Text := "▶ 開始定時按鍵"
+        SetTimer TimerOnlyTick, 0
+        Log("■ 定時按鍵停止")
+    }
+}
+
+; 沒開監控時，單獨跑定時按鍵
+TimerOnlyTick() {
+    global Busy
+    if Running || Busy || !TimersOn
+        return
+    if WinActive("ahk_id " G.Hwnd) && A_TimeIdlePhysical < 3000
+        return
+    Busy := true
+    try RunDueTimer()
+    catch as e {
+        if e.Message != "STOPPED"
+            Log("錯誤：" e.Message)
+    }
+    Busy := false
+}
+
 ; 找一個時間到的規則執行（一次只做一個）；單點的規則優先，長壓的規則其次。有執行就回傳 true
 RunDueTimer() {
     global TimerNext
@@ -2219,6 +2267,10 @@ TimerRule(ri) {
 }
 
 TimerAccountOk(a, r) {
+    if !(r.who = "" || r.who = "全部" || r.who = a.name)
+        return false
+    if !Running                                   ; 沒開監控：用標題【名稱】找視窗
+        return a.enabled && FindAccWindow(a)
     if !a.enabled || !a.afk || !a.hwnd || !WinExist("ahk_id " a.hwnd)
         return false
     return r.who = "" || r.who = "全部" || r.who = a.name
