@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.7
+;@Ahk2Exe-SetVersion 1.5.8
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.7"
+global APP_VERSION := "1.5.8"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2607,17 +2607,18 @@ DoShopOnce(hwnd, who := "") {
     Sleep 400
     MoveMouseAway()
     ; 5) 一路按確認，直到確認按鈕都消失（價格視窗 → 個人商店 → 再確認）
+    okImg := ShopOkName()
     clicks := 0
     loop 4 {
-        if !WaitImg(hwnd, "shop_ok", 1500)
+        if !WaitImg(hwnd, okImg, 1500)
             break
-        ClickImg(hwnd, "shop_ok")
+        ClickImg(hwnd, okImg)
         clicks++
         Sleep 1200
     }
     MoveMouseAway()
     Sleep 500
-    if clicks >= 2 && !FindImage(hwnd, "shop_ok") {
+    if clicks >= 2 && !FindImage(hwnd, okImg) {
         Log(who "🏪 擺攤完成（價格 " C("Shop.Price", "99999999") "）")
         return 1
     }
@@ -2795,6 +2796,45 @@ CaptureRect(hwnd, file) {
     CoordMode "Mouse", "Client"
     Sleep 400
     return SaveScreenRegion(r.x, r.y, r.w, r.h, file)
+}
+
+; 從圖片正中間剪一塊存成新檔（按鈕寬度不同時，只比對中間的字）
+CropCenterImage(src, dst, cw, ch) {
+    DllCall("LoadLibrary", "str", "gdiplus", "ptr")
+    si := Buffer(24, 0)
+    NumPut("uint", 1, si)
+    token := 0, pSrc := 0, pDst := 0, w := 0, h := 0
+    DllCall("gdiplus\GdiplusStartup", "ptr*", &token, "ptr", si, "ptr", 0)
+    DllCall("gdiplus\GdipCreateBitmapFromFile", "wstr", src, "ptr*", &pSrc)
+    DllCall("gdiplus\GdipGetImageWidth", "ptr", pSrc, "uint*", &w)
+    DllCall("gdiplus\GdipGetImageHeight", "ptr", pSrc, "uint*", &h)
+    cw := Min(cw, w), ch := Min(ch, h)
+    DllCall("gdiplus\GdipCloneBitmapAreaI", "int", (w - cw) // 2, "int", (h - ch) // 2, "int", cw, "int", ch
+        , "int", 0x26200A, "ptr", pSrc, "ptr*", &pDst)
+    clsid := Buffer(16)
+    DllCall("ole32\CLSIDFromString", "str", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "ptr", clsid)
+    ret := pDst ? DllCall("gdiplus\GdipSaveImageToFile", "ptr", pDst, "wstr", dst, "ptr", clsid, "ptr", 0) : -1
+    if pDst
+        DllCall("gdiplus\GdipDisposeImage", "ptr", pDst)
+    DllCall("gdiplus\GdipDisposeImage", "ptr", pSrc)
+    DllCall("gdiplus\GdiplusShutdown", "ptr", token)
+    return ret = 0
+}
+
+; 確認按鈕：截圖比較寬的話，自動剪出中間「確認」兩個字來比對
+ShopOkName() {
+    src := ImgPath("shop_ok"), dst := ImgPath("shop_ok_c")
+    if !FileExist(src)
+        return "shop_ok"
+    sz := ImgSize(src)
+    if sz.w <= 60 && sz.h <= 22
+        return "shop_ok"
+    if !FileExist(dst) || FileGetTime(dst) < FileGetTime(src) {
+        try FileDelete dst
+        if !CropCenterImage(src, dst, 40, 16)
+            return "shop_ok"
+    }
+    return "shop_ok_c"
 }
 
 SaveScreenRegion(x, y, w, h, file) {
