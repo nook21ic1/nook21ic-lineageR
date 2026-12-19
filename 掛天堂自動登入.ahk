@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.9
+;@Ahk2Exe-SetVersion 1.6.0
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.9"
+global APP_VERSION := "1.6.0"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2607,18 +2607,37 @@ DoShopOnce(hwnd, who := "") {
     Sleep 400
     MoveMouseAway()
     ; 5) 一路按確認，直到確認按鈕都消失（價格視窗 → 個人商店 → 再確認）
-    okImg := ShopOkName()
+    ; 價格視窗的確認（字比較大）和個人商店的確認（字比較小）長得不一樣，兩張都找
+    oks := [ShopOkName()]
+    if FileExist(ImgPath("shop_ok2"))
+        oks.Push("shop_ok2")
     clicks := 0
-    loop 4 {
-        if !WaitImg(hwnd, okImg, 1500)
+    loop 5 {
+        hit := ""
+        end := A_TickCount + 1800
+        while hit = "" && A_TickCount < end {
+            for nm in oks {
+                if FindImage(hwnd, nm) {
+                    hit := nm
+                    break
+                }
+            }
+            if hit = ""
+                Sleep 300
+        }
+        if hit = ""
             break
-        ClickImg(hwnd, okImg)
+        ClickImg(hwnd, hit)
         clicks++
         Sleep 1200
     }
     MoveMouseAway()
     Sleep 500
-    if clicks >= 2 && !FindImage(hwnd, okImg) {
+    stillOk := false
+    for nm in oks
+        if FindImage(hwnd, nm)
+            stillOk := true
+    if clicks >= 2 && !stillOk {
         Log(who "🏪 擺攤完成（價格 " C("Shop.Price", "99999999") "）")
         return 1
     }
@@ -2659,7 +2678,7 @@ TestShop(*) {
 
 ; 缺少的內建圖片自動從 GitHub 下載（新電腦或新功能用）
 EnsureDefaultImages() {
-    for name in ["death", "btn_Death_Reconnect", "bless", "skill_soul_off", "skill_soul_off2", "skill_soul_on"] {
+    for name in ["death", "btn_Death_Reconnect", "bless", "skill_soul_off", "skill_soul_off2", "skill_soul_on", "shop_ok2"] {
         f := ImgPath(name)
         if FileExist(f)
             continue
