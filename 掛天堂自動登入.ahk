@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.3
+;@Ahk2Exe-SetVersion 1.5.4
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.3"
+global APP_VERSION := "1.5.4"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -415,7 +415,7 @@ BuildGui() {
     G.Add("Text", "x25 y45 w570 c404040", "帳號設定勾「🏪 自動擺攤」的帳號：進遊戲後按商店鍵、點背包裡的道具、輸入價格、按確認開攤。`n角色要站在綠色草坪上、旁邊一格沒有人（登出時站好位置，重登會在原地）。")
     simgs := [
         ["shop_item",  "要賣的道具",   "打開背包，只框道具本身的圖案（右下角的數量數字不要框進去）"],
-        ["shop_price", "價格欄",       "道具拖到販售格子後跳出「提醒」視窗，框住 − 999,999,999 + 那一整條"],
+        ["shop_price", "價格提示字",   "道具拖到販售格子後跳出「提醒」視窗，只框「請設定1件物品的價格。」這行字"],
         ["shop_ok",    "確認按鈕",     "框住橘色的「確認」按鈕（價格視窗和個人商店的確認一樣，框一次就好）"]
     ]
     y := 92
@@ -2554,7 +2554,11 @@ DoShopOnce(hwnd, who := "") {
     fx := 0, fy := 0
     FindImage(hwnd, "shop_price", &fx, &fy)
     sz := ImgSize(ImgPath("shop_price"))
-    Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+    ; 價格欄在提示字正上方；舊版截的是整條價格欄（比較寬），就直接點中間
+    if sz.h > 22 && sz.w > 150
+        Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+    else
+        Click((fx + sz.w // 2) " " (fy - 16))
     Sleep 250
     PressKey("^a")
     Sleep 100
