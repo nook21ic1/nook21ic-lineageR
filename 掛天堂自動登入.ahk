@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.0
+;@Ahk2Exe-SetVersion 1.5.1
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.0"
+global APP_VERSION := "1.5.1"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -414,7 +414,7 @@ BuildGui() {
     G.Add("Text", "x25 y45 w570 c404040", "帳號設定勾「🏪 自動擺攤」的帳號：進遊戲後按商店鍵、點背包裡的道具、輸入價格、按確認開攤。`n角色要站在綠色草坪上、旁邊一格沒有人（登出時站好位置，重登會在原地）。")
     simgs := [
         ["shop_item",  "要賣的道具",   "打開背包，只框住要賣的那個道具圖示（數字不要框進去）"],
-        ["shop_price", "價格欄",       "點道具後跳出「提醒」視窗，框住 − 999,999,999 + 那一整條"],
+        ["shop_price", "價格欄",       "道具拖到販售格子後跳出「提醒」視窗，框住 − 999,999,999 + 那一整條"],
         ["shop_ok",    "確認按鈕",     "框住橘色的「確認」按鈕（價格視窗和個人商店的確認一樣，框一次就好）"]
     ]
     y := 92
@@ -434,8 +434,14 @@ BuildGui() {
     Reg("Shop.Price", G.Add("Edit", "x245 y258 w110 Number"))
     G.Add("Text", "x370 y262 w60", "背包鍵")
     Reg("Shop.BagKey", G.Add("ComboBox", "x430 y258 w70", ["Tab", "I", "^I"]), "combo")
-    G.Add("Button", "x420 y295 w165 h30", "🏪 測試擺攤").OnEvent("Click", TestShop)
-    G.Add("Text", "x30 y300 w380 c808080", "擺攤失敗（位置被佔、旁邊有人）會每 2 分鐘再試，`n最多 5 次。")
+    G.Add("Text", "x30 y298 w140", "販售格子 X / Y")
+    ssx := Reg("Shop.SlotX", G.Add("Edit", "x170 y295 w55 Number"))
+    ssy := Reg("Shop.SlotY", G.Add("Edit", "x230 y295 w55 Number"))
+    G.Add("Button", "x290 y294 w95", "點選位置").OnEvent("Click", PickCoord.Bind(ssx, ssy, "game"))
+    G.Add("Button", "x390 y294 w70", "清除").OnEvent("Click", ClearCoord.Bind(ssx, ssy))
+    G.Add("Text", "x50 y321 w540 c808080", "按 F8 打開個人商店後，點「販售」右邊第一個黑色格子（道具會拖到這裡）")
+    G.Add("Button", "x420 y342 w165 h28", "🏪 測試擺攤").OnEvent("Click", TestShop)
+    G.Add("Text", "x30 y347 w385 c808080", "失敗（位置被佔、旁邊有人）每 2 分鐘再試，最多 5 次")
 
     ; ---------------- 下方控制區 ----------------
     tab.UseTab()
@@ -2337,6 +2343,21 @@ WaitImg(hwnd, name, ms) {
     }
 }
 
+; 慢慢拖曳（遊戲要看到滑鼠按住移動才算拖曳）
+DragItem(x1, y1, x2, y2) {
+    MouseMove x1, y1, 0
+    Sleep 150
+    Click "Down"
+    Sleep 200
+    MouseMove x1 + 8, y1 + 8, 2
+    Sleep 100
+    MouseMove x2, y2, 12
+    Sleep 250
+    Click "Up"
+    Sleep 300
+    MoveMouseAway()
+}
+
 DoShop(hwnd, who := "") {
     if !hwnd || !WinExist("ahk_id " hwnd)
         return false
@@ -2370,15 +2391,29 @@ DoShop(hwnd, who := "") {
             return false
         }
     }
-    ; 3) 點道具 → 等價格視窗
-    ClickImg(hwnd, "shop_item")
-    if !WaitImg(hwnd, "shop_price", 2000) {
-        ClickImg(hwnd, "shop_item", 2)            ; 點一下沒反應就點兩下
-        if !WaitImg(hwnd, "shop_price", 2000) {
-            Log(who "點了道具沒跳出價格視窗（個人商店沒打開？位置要在草坪上、旁邊不能有人）")
-            PressKey("{Esc}")
-            return false
+    ; 3) 把道具拖到「販售」格子 → 等價格視窗
+    sx := N("Shop.SlotX", 0), sy := N("Shop.SlotY", 0)
+    if sx <= 0 || sy <= 0 {
+        Log(who "⚠ 還沒設定販售格子位置（到「⑨ 擺攤」點選位置）")
+        PressKey("{Esc}")
+        return false
+    }
+    ok := false
+    loop 2 {
+        fx := 0, fy := 0
+        if !FindImage(hwnd, "shop_item", &fx, &fy)
+            break
+        isz := ImgSize(ImgPath("shop_item"))
+        DragItem(fx + isz.w // 2, fy + isz.h // 2, sx, sy)
+        if WaitImg(hwnd, "shop_price", 2500) {
+            ok := true
+            break
         }
+    }
+    if !ok {
+        Log(who "道具拖過去沒跳出價格視窗（個人商店沒打開？位置要在草坪上、旁邊不能有人）")
+        PressKey("{Esc}")
+        return false
     }
     ; 4) 輸入價格
     fx := 0, fy := 0
