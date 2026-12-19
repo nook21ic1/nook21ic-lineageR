@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.4.1
+;@Ahk2Exe-SetVersion 1.4.3
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.4.1"
+global APP_VERSION := "1.4.3"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -61,8 +61,10 @@ global DEFAULTS := Map(
     "Fish.CheckSec", "60",
     "Fish.BagKey", "Tab",
     "Fish.AutoWater", "1",
-    "Fish.WaterColor", "0x2AA8C8",
-    "Fish.WaterVar", "35",
+    "Fish.WaterColor", "0x05727F",
+    "Fish.WaterVar", "30",
+    "Fish.WalkDir", "下",
+    "Fish.WalkSteps", "6",
     "Game.GameExe", "",
     "Game.ProcessName", "",
     "Game.UseLauncher", "0",
@@ -397,7 +399,12 @@ BuildGui() {
     G.Add("Text", "x260 y295 w80", "背包鍵")
     Reg("Fish.BagKey", G.Add("ComboBox", "x320 y291 w80", ["Tab", "I", "^I"]), "combo")
     G.Add("Button", "x420 y288 w165 h30", "🎣 測試釣魚").OnEvent("Click", TestFish)
-    G.Add("Text", "x30 y330 w570 c808080", "釣魚的帳號建議也勾「掛機後不要縮小視窗」，縮小的視窗每次檢查都要先打開。")
+    G.Add("Text", "x30 y330 w140", "附近沒水面時往")
+    Reg("Fish.WalkDir", G.Add("DropDownList", "x170 y326 w70", ["下", "左下", "右下", "左", "右", "上", "左上", "右上"]), "ddl")
+    G.Add("Text", "x245 y330 w30", "走")
+    Reg("Fish.WalkSteps", G.Add("Edit", "x275 y326 w45 Number"))
+    G.Add("Text", "x325 y330 w270 c808080", "次找水池（0＝不走）")
+    G.Add("Text", "x30 y355 w570 c808080", "釣魚的帳號建議也勾「掛機後不要縮小視窗」，縮小的視窗每次檢查都要先打開。")
 
     ; ---------------- 下方控制區 ----------------
     tab.UseTab()
@@ -2014,8 +2021,16 @@ DoFish(hwnd, who := "") {
         return true                                   ; 已經在釣了
     wx := N("Fish.WaterX", 0), wy := N("Fish.WaterY", 0)
     auto := N("Fish.AutoWater", 1) = 1
+    ; 位置落在下方快捷列／上方介面 → 當作沒設定（點到會變成用別的東西）
+    try {
+        WinGetClientPos(, , , &ch, "ahk_id " hwnd)
+        if wy > 0 && (wy > ch * 0.72 || wy < ch * 0.10) {
+            Log(who "水面位置 Y=" wy " 落在介面上，改用自動找水面")
+            wx := 0, wy := 0
+        }
+    }
     if wx <= 0 || wy <= 0 {
-        if !auto || !FindWater(hwnd, &wx, &wy) {
+        if !auto || !FindWaterOrWalk(hwnd, &wx, &wy, who) {
             Log(who "⚠ 找不到水面（到「⑧ 釣魚」點選水面）")
             return false
         }
@@ -2025,7 +2040,7 @@ DoFish(hwnd, who := "") {
         return true
     ; 固定位置沒成功 → 找附近的藍色水面再試一次
     ax := 0, ay := 0
-    if auto && FileExist(ImgPath("fish_on")) && FindWater(hwnd, &ax, &ay) && (Abs(ax - wx) > 20 || Abs(ay - wy) > 20) {
+    if auto && FileExist(ImgPath("fish_on")) && FindWaterOrWalk(hwnd, &ax, &ay, who) && (Abs(ax - wx) > 20 || Abs(ay - wy) > 20) {
         Log(who "改點自動找到的水面 " ax "," ay)
         return CastAt(hwnd, ax, ay, who)
     }
@@ -2086,9 +2101,41 @@ CastAt(hwnd, wx, wy, who) {
     return false
 }
 
+; 附近找不到水面 → 往設定的方向走幾步再找
+FindWaterOrWalk(hwnd, &wx, &wy, who := "") {
+    if FindWater(hwnd, &wx, &wy)
+        return true
+    steps := N("Fish.WalkSteps", 6)
+    if steps <= 0
+        return false
+    try WinGetClientPos(, , &w, &h, "ahk_id " hwnd)
+    catch
+        return false
+    dirs := Map("下", [0, 1], "左下", [-1, 1], "右下", [1, 1], "左", [-1, 0], "右", [1, 0], "上", [0, -1], "左上", [-1, -1], "右上", [1, -1])
+    d := dirs.Has(C("Fish.WalkDir", "下")) ? dirs[C("Fish.WalkDir", "下")] : [0, 1]
+    px := w // 2 + Round(d[1] * w * 0.22)
+    py := Min(Round(h * 0.68), Max(Round(h * 0.15), h // 2 + Round(d[2] * h * 0.20)))
+    Log(who "附近沒看到水池，往" C("Fish.WalkDir", "下") "走找找看")
+    loop steps {
+        ActivateGame(hwnd)
+        Click(px " " py)
+        Sleep 2500
+        MoveMouseAway()
+        Sleep 300
+        if FindWater(hwnd, &wx, &wy) {
+            Log(who "走了 " A_Index " 次，找到水池")
+            return true
+        }
+    }
+    Log(who "走了 " steps " 次還是沒找到水池")
+    return false
+}
+
 ; 在角色附近找水面顏色（由中間往外擴大找，避開上方和下方介面）
 FindWater(hwnd, &wx, &wy) {
-    color := C("Fish.WaterColor", "0x2AA8C8"), var := N("Fish.WaterVar", 35)
+    color := C("Fish.WaterColor", "0x05727F"), var := N("Fish.WaterVar", 30)
+    if color = "0x2AA8C8"                     ; 舊版預設的顏色太亮，換成實際水池的深藍綠色
+        color := "0x05727F"
     try WinGetClientPos(, , &w, &h, "ahk_id " hwnd)
     catch
         return false
