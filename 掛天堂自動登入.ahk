@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.2.7
+;@Ahk2Exe-SetVersion 1.3.0
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,13 +39,14 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.2.7"
+global APP_VERSION := "1.3.0"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
 global IMG_DIR := A_ScriptDir "\img"
 global CFG := Map()
 CFG.CaseSense := false
+global TimerAccountBoxes := [], TimerNext := Map()
 global Fields := [], ImgStatus := Map(), LauncherCtrls := [], TargetStatus := Map(), TargetLabel := Map()
 global Accounts := []
 global G := 0, LogBox := 0, StatusText := 0, BtnStart := 0, BtnStop := 0, LV := 0
@@ -129,7 +130,7 @@ BuildGui() {
     G.OnEvent("Close", OnClose)
     G.OnEvent("Size", OnGuiSize)
 
-    tab := G.Add("Tab3", "x10 y10 w600 h375", ["① 基本設定", "② 登入器", "③ 帳號清單", "④ 登入座標", "⑤ 畫面辨識", "⑥ 進階"])
+    tab := G.Add("Tab3", "x10 y10 w600 h375", ["① 基本", "② 登入器", "③ 帳號", "④ 座標", "⑤ 辨識", "⑥ 進階", "⑦ 定時按鍵"])
 
     ; ---------------- ① 基本設定 ----------------
     tab.UseTab(1)
@@ -316,6 +317,38 @@ BuildGui() {
     G.Add("Text", "x480 y334 w110", "分鐘才重登")
     G.Add("Text", "x30 y360 w570 c808080", "遊戲收不到按鍵或打字時，把「按鍵送法」換成 Input 或 Play 試試。")
 
+    ; ---------------- ⑦ 定時按鍵 ----------------
+    tab.UseTab(7)
+    G.Add("Text", "x25 y45 w570 c404040", "掛機中的帳號，每隔一段時間自動按一個鍵。「長壓」填 0＝點一下，填 3＝按住 3 秒再放開。`n縮小中的視窗會先打開、按完再縮小回去。")
+    G.SetFont("s9")
+    G.Add("Text", "x25 y88 w40 c606060", "啟用")
+    G.Add("Text", "x70 y88 w170 c606060", "帳號（全部或帳號名稱）")
+    G.Add("Text", "x250 y88 w110 c606060", "按鍵")
+    G.Add("Text", "x370 y88 w100 c606060", "每隔幾秒")
+    G.Add("Text", "x475 y88 w120 c606060", "長壓幾秒（0＝點一下）")
+    G.SetFont("s10")
+    tkeys := []
+    loop 12
+        tkeys.Push("F" A_Index)
+    loop 10
+        tkeys.Push(String(A_Index - 1))
+    for k in ["Space", "Enter", "Tab", "Esc", "Home", "End", "Insert", "Delete", "PgUp", "PgDn", "Up", "Down", "Left", "Right"]
+        tkeys.Push(k)
+    loop 26
+        tkeys.Push(Chr(64 + A_Index))
+    y := 108
+    loop 8 {
+        k := "Timer" A_Index
+        Reg(k ".Enabled", G.Add("Checkbox", "x32 y" (y + 3) " w30"), "check")
+        cb := Reg(k ".Account", G.Add("ComboBox", "x70 y" y " w170", ["全部"]), "combo")
+        TimerAccountBoxes.Push(cb)
+        Reg(k ".Key", G.Add("ComboBox", "x250 y" y " w110", tkeys), "combo")
+        Reg(k ".Interval", G.Add("Edit", "x370 y" y " w70 Number"))
+        Reg(k ".Hold", G.Add("Edit", "x475 y" y " w60 Number"))
+        y += 30
+    }
+    G.Add("Text", "x25 y352 w570 c808080", "按鍵也可以直接打，例如 ^1（Ctrl+1）、+F5（Shift+F5）。每隔至少 5 秒。")
+
     ; ---------------- 下方控制區 ----------------
     tab.UseTab()
     G.SetFont("s11 bold")
@@ -352,6 +385,8 @@ CfgToGui() {
                 try f.ctrl.Choose(v)
                 catch
                     f.ctrl.Choose(1)
+            case "combo":
+                try f.ctrl.Text := v
             default: f.ctrl.Value := v
         }
     }
@@ -359,7 +394,7 @@ CfgToGui() {
 
 GuiToCfg() {
     for f in Fields
-        CFG[f.key] := (f.kind = "ddl") ? f.ctrl.Text : String(f.ctrl.Value)
+        CFG[f.key] := (f.kind = "ddl" || f.kind = "combo") ? f.ctrl.Text : String(f.ctrl.Value)
 }
 
 ToggleLauncher(*) {
@@ -502,6 +537,16 @@ RefreshLV() {
         LV.Add(a.enabled ? "Check" : "", (a.prio ? "★ " : "") a.name, a.user, CharText(a), a.status)
     LV.ModifyCol(1, 120), LV.ModifyCol(2, 120), LV.ModifyCol(3, 80), LV.ModifyCol(4, 245)
     Refreshing := false
+    ; 定時按鍵的帳號選單跟著更新
+    names := ["全部"]
+    for a in Accounts
+        names.Push(a.name)
+    for cb in TimerAccountBoxes {
+        cur := cb.Text
+        cb.Delete()
+        cb.Add(names)
+        cb.Text := cur
+    }
 }
 
 CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功") (a.noMin ? "｜不縮小" : "") (a.deathWatch ? "｜監測死亡" : "") (a.bless != "" ? "｜加護" a.bless : "")
@@ -1151,6 +1196,10 @@ Tick() {
     }
     Busy := true
     try {
+        if RunDueTimer() {
+            Busy := false
+            return
+        }
         cnt := Accounts.Length
         loop cnt {
             RR := Mod(RR, cnt) + 1
@@ -2125,6 +2174,76 @@ CleanupUpdateFile() {
     f := A_ScriptDir "\update_new.exe"
     if A_IsCompiled && FileExist(f) && A_ScriptFullPath != f
         try FileDelete f
+}
+
+; ---------------- 定時按鍵 ----------------
+; 找一個時間到的規則執行（一次只做一個，避免卡住其他帳號）；有執行就回傳 true
+RunDueTimer() {
+    global TimerNext
+    if LaunchingAcc               ; 有帳號正在登入時先不按，避免干擾
+        return false
+    now := A_TickCount
+    loop 8 {
+        ri := A_Index
+        k := "Timer" ri
+        if N(k ".Enabled") != 1
+            continue
+        key := Trim(C(k ".Key"))
+        iv := Max(5, N(k ".Interval", 60))
+        if key = ""
+            continue
+        who := Trim(C(k ".Account", "全部"))
+        for a in Accounts {
+            if !a.enabled || !a.afk || !a.hwnd || !WinExist("ahk_id " a.hwnd)
+                continue
+            if who != "" && who != "全部" && who != a.name
+                continue
+            id := ri "|" a.name "|" key "|" iv
+            if !TimerNext.Has(id) {
+                TimerNext[id] := now + iv * 1000      ; 第一次：等一個間隔後才按
+                continue
+            }
+            if now < TimerNext[id]
+                continue
+            TimerNext[id] := now + iv * 1000
+            DoTimerKey(a, key, N(k ".Hold", 0))
+            return true
+        }
+    }
+    return false
+}
+
+DoTimerKey(a, key, hold) {
+    hwnd := a.hwnd
+    wasMin := false
+    try wasMin := (WinGetMinMax("ahk_id " hwnd) = -1)
+    if wasMin
+        try WinRestore("ahk_id " hwnd)
+    ActivateGame(hwnd)
+    Sleep 300
+    k := RegExMatch(key, "^[\^+!#]*\{") ? key : (RegExMatch(key, "^([\^+!#]*)(.+)$", &m) ? m[1] "{" m[2] "}" : "{" key "}")
+    if hold > 0 {
+        RegExMatch(key, "^([\^+!#]*)(.+)$", &m)
+        name := m[2]
+        mods := ""
+        if InStr(m[1], "^")
+            mods .= "{Ctrl down}"
+        if InStr(m[1], "+")
+            mods .= "{Shift down}"
+        if InStr(m[1], "!")
+            mods .= "{Alt down}"
+        PressKey(mods "{" name " down}")
+        Sleep hold * 1000
+        PressKey("{" name " up}" StrReplace(mods, " down}", " up}"))
+        AccLog(a, "定時按鍵：長壓 " key " " hold " 秒")
+    } else {
+        PressKey(k)
+        AccLog(a, "定時按鍵：按 " key)
+    }
+    if wasMin && !a.noMin {
+        Sleep 400
+        try WinMinimize("ahk_id " hwnd)
+    }
 }
 
 ; ---------------- 維護時間 ----------------
