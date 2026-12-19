@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.1
+;@Ahk2Exe-SetVersion 1.6.2
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.1"
+global APP_VERSION := "1.6.2"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -409,7 +409,7 @@ BuildGui() {
     G.Add("Text", "x245 y330 w30", "走")
     Reg("Fish.WalkSteps", G.Add("Edit", "x275 y326 w45 Number"))
     G.Add("Text", "x325 y330 w270 c808080", "次找水池（0＝不走）")
-    G.Add("Text", "x30 y355 w570 c808080", "釣魚的帳號建議也勾「掛機後不要縮小視窗」，縮小的視窗每次檢查都要先打開。")
+    G.Add("Text", "x30 y355 w570 c808080", "釣魚開始後視窗會縮小，每次檢查時才打開看釣魚圖標，看完再縮回去。")
 
     ; ---------------- ⑨ 擺攤 ----------------
     tab.UseTab(9)
@@ -2088,7 +2088,8 @@ DoFish(hwnd, who := "") {
     ; 位置落在下方快捷列／上方介面 → 當作沒設定（點到會變成用別的東西）
     try {
         WinGetClientPos(, , , &ch, "ahk_id " hwnd)
-        if wy > 0 && (wy > ch * 0.72 || wy < ch * 0.10) {
+        WinGetClientPos(, , &cw2, , "ahk_id " hwnd)
+        if wy > 0 && (wy > ch * 0.86 || wy < ch * 0.10 || (wx < cw2 * 0.36 && wy > ch * 0.72)) {
             Log(who "水面位置 Y=" wy " 落在介面上，改用自動找水面")
             wx := 0, wy := 0
         }
@@ -2199,7 +2200,7 @@ FindWater(hwnd, &wx, &wy) {
     catch
         return false
     cx := w // 2, cy := h // 2
-    top := Round(h * 0.10), bot := Round(h * 0.72)
+    top := Round(h * 0.10), bot := Round(h * 0.84)
     loop 7 {
         r := A_Index * 70
         x1 := Max(0, cx - Round(r * 1.6)), x2 := Min(w - 1, cx + Round(r * 1.6))
@@ -2264,11 +2265,39 @@ PickWater(ex, ey, ec, *) {
 ; 釣魚中圖標：截圖框太大（含會變的數字、藍條）就改用只有沙漏和袋子的小圖
 FishOnName() {
     f := ImgPath("fish_on")
-    if FileExist(f) && ImgSize(f).w <= 150
-        return "fish_on"
+    if FileExist(f) {
+        sz := ImgSize(f)
+        if sz.w <= 150
+            return "fish_on"
+        ; 整個釣魚介面 → 只取右上的沙漏和袋子
+        if DerivedImg("fish_on", "fish_on_c", Round(sz.w * 0.657), Round(sz.h * 0.12), Round(sz.w * 0.143), Round(sz.h * 0.39))
+            return "fish_on_c"
+    }
     if FileExist(ImgPath("fish_on_icon"))
         return "fish_on_icon"
     return "fish_on"
+}
+
+; 屬性點視窗：框成整個視窗（裡面數值每隻角色不同）→ 只取最上面「詳細資訊 能力資訊」分頁那排
+PopupName() {
+    f := ImgPath("popup_stat")
+    if !FileExist(f)
+        return "popup_stat"
+    sz := ImgSize(f)
+    if sz.w <= 300 && sz.h <= 60
+        return "popup_stat"
+    if DerivedImg("popup_stat", "popup_stat_c", 0, 0, Min(250, sz.w), Min(28, sz.h))
+        return "popup_stat_c"
+    return "popup_stat"
+}
+
+; 從使用者的截圖剪出一小塊（原圖更新就重剪）
+DerivedImg(srcName, dstName, x, y, w, h) {
+    src := ImgPath(srcName), dst := ImgPath(dstName)
+    if FileExist(dst) && FileGetTime(dst) >= FileGetTime(src)
+        return true
+    try FileDelete dst
+    return CropImage(src, dst, x, y, w, h)
 }
 
 CheckFishing(a) {
@@ -2357,10 +2386,11 @@ WaitImg(hwnd, name, ms) {
 ClosePopups(hwnd, who := "") {
     if !FileExist(ImgPath("popup_stat"))
         return
+    pn := PopupName()
     loop 3 {
         MoveMouseAway()
         fx := 0, fy := 0
-        if !FindImage(hwnd, "popup_stat", &fx, &fy)
+        if !FindImage(hwnd, pn, &fx, &fy)
             return
         if A_Index = 1
             Log(who "看到屬性點視窗，先關掉")
@@ -2834,6 +2864,13 @@ CaptureRect(hwnd, file) {
 
 ; 從圖片正中間剪一塊存成新檔（按鈕寬度不同時，只比對中間的字）
 CropCenterImage(src, dst, cw, ch) {
+    sz := ImgSize(src)
+    cw := Min(cw, sz.w), ch := Min(ch, sz.h)
+    return CropImage(src, dst, (sz.w - cw) // 2, (sz.h - ch) // 2, cw, ch)
+}
+
+; 從圖片剪一塊（x, y, w, h）存成新檔
+CropImage(src, dst, cx, cy, cw, ch) {
     DllCall("LoadLibrary", "str", "gdiplus", "ptr")
     si := Buffer(24, 0)
     NumPut("uint", 1, si)
@@ -2842,8 +2879,8 @@ CropCenterImage(src, dst, cw, ch) {
     DllCall("gdiplus\GdipCreateBitmapFromFile", "wstr", src, "ptr*", &pSrc)
     DllCall("gdiplus\GdipGetImageWidth", "ptr", pSrc, "uint*", &w)
     DllCall("gdiplus\GdipGetImageHeight", "ptr", pSrc, "uint*", &h)
-    cw := Min(cw, w), ch := Min(ch, h)
-    DllCall("gdiplus\GdipCloneBitmapAreaI", "int", (w - cw) // 2, "int", (h - ch) // 2, "int", cw, "int", ch
+    cw := Min(cw, w - cx), ch := Min(ch, h - cy)
+    DllCall("gdiplus\GdipCloneBitmapAreaI", "int", cx, "int", cy, "int", cw, "int", ch
         , "int", 0x26200A, "ptr", pSrc, "ptr*", &pDst)
     clsid := Buffer(16)
     DllCall("ole32\CLSIDFromString", "str", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "ptr", clsid)
