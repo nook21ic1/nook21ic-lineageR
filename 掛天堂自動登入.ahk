@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.3.0
+;@Ahk2Exe-SetVersion 1.3.1
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.3.0"
+global APP_VERSION := "1.3.1"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2217,27 +2217,55 @@ DoTimerKey(a, key, hold) {
     hwnd := a.hwnd
     wasMin := false
     try wasMin := (WinGetMinMax("ahk_id " hwnd) = -1)
-    if wasMin
+    if wasMin {
         try WinRestore("ahk_id " hwnd)
-    ActivateGame(hwnd)
-    Sleep 300
-    k := RegExMatch(key, "^[\^+!#]*\{") ? key : (RegExMatch(key, "^([\^+!#]*)(.+)$", &m) ? m[1] "{" m[2] "}" : "{" key "}")
+        Sleep 1000                     ; 剛打開的視窗等一下再按
+    }
+    ; 切到這個視窗，確認真的在最前面才按
+    ok := false
+    loop 3 {
+        try {
+            WinActivate("ahk_id " hwnd)
+            WinWaitActive("ahk_id " hwnd, , 2)
+        }
+        if WinActive("ahk_id " hwnd) {
+            ok := true
+            break
+        }
+        Sleep 500
+    }
+    if !ok {
+        AccLog(a, "定時按鍵：沒辦法切換到這個視窗，這次跳過")
+        if wasMin && !a.noMin
+            try WinMinimize("ahk_id " hwnd)
+        return
+    }
+    Sleep 400
+    RegExMatch(key, "^([\^+!#]*)(.+)$", &m)
+    modsStr := m[1], name := m[2]
+    mods := ""
+    if InStr(modsStr, "^")
+        mods .= "{Ctrl down}"
+    if InStr(modsStr, "+")
+        mods .= "{Shift down}"
+    if InStr(modsStr, "!")
+        mods .= "{Alt down}"
     if hold > 0 {
-        RegExMatch(key, "^([\^+!#]*)(.+)$", &m)
-        name := m[2]
-        mods := ""
-        if InStr(m[1], "^")
-            mods .= "{Ctrl down}"
-        if InStr(m[1], "+")
-            mods .= "{Shift down}"
-        if InStr(m[1], "!")
-            mods .= "{Alt down}"
+        ; 長壓：跟手指按住一樣，持續送「按下」，時間到才放開
         PressKey(mods "{" name " down}")
-        Sleep hold * 1000
+        end := A_TickCount + hold * 1000
+        while A_TickCount < end {
+            Sleep 50
+            if !WinActive("ahk_id " hwnd)
+                break
+            PressKey("{" name " down}")
+        }
         PressKey("{" name " up}" StrReplace(mods, " down}", " up}"))
         AccLog(a, "定時按鍵：長壓 " key " " hold " 秒")
     } else {
-        PressKey(k)
+        PressKey(mods "{" name " down}")
+        Sleep 80
+        PressKey("{" name " up}" StrReplace(mods, " down}", " up}"))
         AccLog(a, "定時按鍵：按 " key)
     }
     if wasMin && !a.noMin {
