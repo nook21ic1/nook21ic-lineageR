@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.3.5
+;@Ahk2Exe-SetVersion 1.3.6
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,14 +39,14 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.3.5"
+global APP_VERSION := "1.3.6"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
 global IMG_DIR := A_ScriptDir "\img"
 global CFG := Map()
 CFG.CaseSense := false
-global TimerAccountBoxes := [], TimerNext := Map(), TimersOn := false, BtnTimers := 0
+global TimerAccountBoxes := [], TimerNext := Map(), TimersOn := false, BtnTimers := 0, TimerHkBox := 0, TimerHkNow := ""
 global Fields := [], ImgStatus := Map(), LauncherCtrls := [], TargetStatus := Map(), TargetLabel := Map()
 global Accounts := []
 global G := 0, LogBox := 0, StatusText := 0, BtnStart := 0, BtnStop := 0, LV := 0
@@ -57,6 +57,7 @@ global LaunchingAcc := 0, LastLaunchTick := 0, RR := 0, InMaintFlag := false
 global DEFAULTS := Map(
     "General.AutoStart", "0",
     "General.MinimizeOnStart", "1",
+    "Timers.Hotkey", "F1",
     "Game.GameExe", "",
     "Game.ProcessName", "",
     "Game.UseLauncher", "0",
@@ -103,6 +104,7 @@ DirCreate IMG_DIR
 LoadConfig()
 BuildGui()
 CfgToGui()
+ApplyTimerHotkey()
 RefreshLV()
 RefreshImgStatus()
 ToggleLauncher()
@@ -117,13 +119,12 @@ if N("General.AutoStart") = 1 && Validate() = ""
 
 ; F12 緊急停止（不用也沒關係）
 $F12:: StopMonitor()              ; F12：只停掛機監控
-$^F12:: ToggleTimers()            ; Ctrl+F12：定時按鍵 開／關
 
 ; =====================================================================
 ;  介面
 ; =====================================================================
 BuildGui() {
-    global G, LogBox, StatusText, BtnStart, BtnStop, LV, BtnTimers
+    global G, LogBox, StatusText, BtnStart, BtnStop, LV, BtnTimers, TimerHkBox
     global ExeEdit, GameProcEdit, LauncherProcEdit, UseLauncherCk
 
     G := Gui("", APP)
@@ -320,7 +321,10 @@ BuildGui() {
 
     ; ---------------- ⑦ 定時按鍵 ----------------
     tab.UseTab(7)
-    G.Add("Text", "x25 y45 w400 c404040", "每隔一段時間自動按鍵（快捷鍵 Ctrl+F12 開／關）`n長壓填 0＝點一下，填 3＝按住 3 秒；縮小的視窗會自動處理")
+    G.Add("Text", "x25 y45 w255 c404040", "每隔一段時間自動按鍵。`n長壓 0＝點一下，3＝按住 3 秒")
+    G.Add("Text", "x285 y40 w140 c404040", "開／關快捷鍵（可自訂）")
+    TimerHkBox := Reg("Timers.Hotkey", G.Add("ComboBox", "x285 y60 w130", ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F11", "ScrollLock", "Pause", "Insert", "^F1", "^F2", "!F1", "+F1"]), "combo")
+    TimerHkBox.OnEvent("Change", (*) => ApplyTimerHotkey(true))
     G.SetFont("s11 bold")
     BtnTimers := G.Add("Button", "x430 y40 w170 h42", "▶ 開始定時按鍵")
     G.SetFont("s10 norm")
@@ -2203,6 +2207,32 @@ ToggleTimers() {
         BtnTimers.Text := "▶ 開始定時按鍵"
         SetTimer TimerOnlyTick, 0
         Log("■ 定時按鍵停止")
+    }
+}
+
+; 套用「定時按鍵 開／關」的快捷鍵（可自訂，預設 F1）
+ApplyTimerHotkey(fromGui := false) {
+    global TimerHkNow
+    k := Trim(fromGui ? TimerHkBox.Text : C("Timers.Hotkey", "F1"))
+    if k = "" || k = TimerHkNow
+        return
+    if k = "F12" || k = "$F12" {
+        if fromGui
+            Log("F12 已經是「停止監控」，定時按鍵請換別的鍵")
+        return
+    }
+    try {
+        Hotkey "$" k, (*) => ToggleTimers(), "On"
+    } catch {
+        return                              ; 還沒打完或不是有效的鍵，先不套用
+    }
+    if TimerHkNow != ""
+        try Hotkey "$" TimerHkNow, "Off"
+    TimerHkNow := k
+    CFG["Timers.Hotkey"] := k
+    if fromGui {
+        SaveConfig()
+        Log("定時按鍵的開／關快捷鍵改成：" k)
     }
 }
 
