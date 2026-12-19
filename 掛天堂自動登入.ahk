@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.2
+;@Ahk2Exe-SetVersion 1.6.3
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.2"
+global APP_VERSION := "1.6.3"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2103,12 +2103,22 @@ DoFish(hwnd, who := "") {
     }
     if CastAt(hwnd, wx, wy, who)
         return true
-    ; 固定位置沒成功 → 找附近的藍色水面再試一次
-    ax := 0, ay := 0
-    if auto && FileExist(ImgPath(FishOnName())) && FindWaterOrWalk(hwnd, &ax, &ay, who) && (Abs(ax - wx) > 20 || Abs(ay - wy) > 20) {
-        Log(who "改點自動找到的水面 " ax "," ay)
-        return CastAt(hwnd, ax, ay, who)
+    ; 沒開始釣（例如「無法在這個地區使用釣竿」）→ 換別塊水面再試，試過的位置不再點
+    if !auto || !FileExist(ImgPath(FishOnName()))
+        return false
+    tried := [[wx, wy]]
+    loop 3 {
+        ax := 0, ay := 0
+        if !FindWaterOrWalk(hwnd, &ax, &ay, who, tried) {
+            Log(who "找不到其他可以試的水面")
+            return false
+        }
+        tried.Push([ax, ay])
+        Log(who "換一塊水面再試 " ax "," ay)
+        if CastAt(hwnd, ax, ay, who)
+            return true
     }
+    Log(who "⚠ 換了 3 個水面都沒開始釣魚")
     return false
 }
 
@@ -2162,8 +2172,8 @@ CastAt(hwnd, wx, wy, who) {
 }
 
 ; 附近找不到水面 → 往設定的方向走幾步再找
-FindWaterOrWalk(hwnd, &wx, &wy, who := "") {
-    if FindWater(hwnd, &wx, &wy)
+FindWaterOrWalk(hwnd, &wx, &wy, who := "", tried := "") {
+    if FindWater(hwnd, &wx, &wy, tried)
         return true
     steps := N("Fish.WalkSteps", 6)
     if steps <= 0
@@ -2182,7 +2192,7 @@ FindWaterOrWalk(hwnd, &wx, &wy, who := "") {
         Sleep 2500
         MoveMouseAway()
         Sleep 300
-        if FindWater(hwnd, &wx, &wy) {
+        if FindWater(hwnd, &wx, &wy, tried) {
             Log(who "走了 " A_Index " 次，找到水池")
             return true
         }
@@ -2192,29 +2202,53 @@ FindWaterOrWalk(hwnd, &wx, &wy, who := "") {
 }
 
 ; 在角色附近找水面顏色（由中間往外擴大找，避開上方和下方介面）
-FindWater(hwnd, &wx, &wy) {
+FindWater(hwnd, &wx, &wy, tried := "") {
     color := C("Fish.WaterColor", "0x05727F"), var := N("Fish.WaterVar", 30)
     if color = "0x2AA8C8"                     ; 舊版預設的顏色太亮，換成實際水池的深藍綠色
         color := "0x05727F"
-    try WinGetClientPos(, , &w, &h, "ahk_id " hwnd)
-    catch
+    ActivateGame(hwnd)
+    MoveMouseAway()
+    Sleep 200
+    g := GrabClient(hwnd)
+    if !g
         return false
-    cx := w // 2, cy := h // 2
+    w := g.w, h := g.h, cx := w // 2, cy := h // 2
     top := Round(h * 0.10), bot := Round(h * 0.84)
-    loop 7 {
-        r := A_Index * 70
-        x1 := Max(0, cx - Round(r * 1.6)), x2 := Min(w - 1, cx + Round(r * 1.6))
-        y1 := Max(top, cy - r), y2 := Min(bot, cy + r)
-        fx := 0, fy := 0
-        if PixelSearch(&fx, &fy, x1, y1, x2, y2, color, var) && IsWaterAt(fx + 8, fy + 8, color, var) {
-            wx := fx + 8, wy := fy + 8
-            return true
+    best := 0, bx := 0, by := 0
+    y := top
+    while y <= bot {
+        x := 10
+        while x < w - 10 {
+            if !(x < w * 0.36 && y > h * 0.72) && WaterPx(g, x, y, color, var) {
+                d := Sqrt((x - cx) ** 2 + ((y - cy) * 2) ** 2)
+                if (best = 0 || d < best) && !NearTried(x, y, tried)
+                    && WaterPx(g, x + 12, y, color, var + 10) && WaterPx(g, x - 12, y, color, var + 10)
+                    && WaterPx(g, x, y + 10, color, var + 10) && WaterPx(g, x, y - 10, color, var + 10)
+                    best := d, bx := x, by := y
+            }
+            x += 16
         }
-        if PixelSearch(&fx, &fy, x2, y2, x1, y1, color, var) && IsWaterAt(fx - 8, fy - 8, color, var) {
-            wx := fx - 8, wy := fy - 8
-            return true
-        }
+        y += 12
     }
+    if !best
+        return false
+    wx := bx, wy := by
+    return true
+}
+
+WaterPx(g, x, y, color, var) {
+    if x < 0 || y < 0 || x >= g.w || y >= g.h
+        return false
+    return ColorNear(NumGet(g.buf, (y * g.w + x) * 4, "uint") & 0xFFFFFF, color, var)
+}
+
+; 跟試過的水面距離太近（同一塊）就跳過
+NearTried(x, y, tried) {
+    if !IsObject(tried)
+        return false
+    for p in tried
+        if Abs(p[1] - x) < 90 && Abs(p[2] - y) < 60
+            return true
     return false
 }
 
