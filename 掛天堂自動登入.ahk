@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.5.4
+;@Ahk2Exe-SetVersion 1.5.5
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.5.4"
+global APP_VERSION := "1.5.5"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2560,6 +2560,8 @@ DoShopOnce(hwnd, who := "") {
     else
         Click((fx + sz.w // 2) " " (fy - 16))
     Sleep 250
+    EnsureEnglish(hwnd)                            ; 中文輸入法打數字會卡住 → 先切英文
+    Sleep 200
     PressKey("^a")
     Sleep 100
     PressKey("{End}{BackSpace 15}")
