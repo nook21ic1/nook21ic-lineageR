@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.3.7
+;@Ahk2Exe-SetVersion 1.4.0
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.3.7"
+global APP_VERSION := "1.4.0"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -58,6 +58,8 @@ global DEFAULTS := Map(
     "General.AutoStart", "0",
     "General.MinimizeOnStart", "1",
     "Timers.Hotkey", "F1",
+    "Fish.CheckSec", "60",
+    "Fish.BagKey", "Tab",
     "Game.GameExe", "",
     "Game.ProcessName", "",
     "Game.UseLauncher", "0",
@@ -132,7 +134,7 @@ BuildGui() {
     G.OnEvent("Close", OnClose)
     G.OnEvent("Size", OnGuiSize)
 
-    tab := G.Add("Tab3", "x10 y10 w600 h375", ["① 基本", "② 登入器", "③ 帳號", "④ 座標", "⑤ 辨識", "⑥ 進階", "⑦ 定時按鍵"])
+    tab := G.Add("Tab3", "x10 y10 w600 h375", ["① 基本", "② 登入器", "③ 帳號", "④ 座標", "⑤ 辨識", "⑥ 進階", "⑦ 定時按鍵", "⑧ 釣魚"])
 
     ; ---------------- ① 基本設定 ----------------
     tab.UseTab(1)
@@ -358,6 +360,40 @@ BuildGui() {
     }
     G.Add("Text", "x25 y352 w570 c808080", "按鍵也可以直接打，例如 ^1（Ctrl+1）、+F5（Shift+F5）。每隔至少 5 秒。")
 
+    ; ---------------- ⑧ 釣魚 ----------------
+    tab.UseTab(8)
+    G.Add("Text", "x25 y45 w570 c404040", "帳號設定勾「🎣 自動釣魚」的帳號：進遊戲後打開背包、雙擊釣竿、點水面開始釣魚，`n之後每隔一段時間檢查「釣魚中」圖標，不見了就自動重新釣。")
+    fimgs := [
+        ["fish_rod", "背包裡的釣竿", "按 Tab 打開背包，只框住「保羅的釣竿」那一格的圖示"],
+        ["fish_on",  "釣魚中圖標",   "釣魚時上方的釣魚介面，框住右邊不會動的沙漏和袋子圖示"]
+    ]
+    y := 92
+    for it in fimgs {
+        G.Add("Text", "x30 y" (y + 3) " w140", it[2])
+        st := G.Add("Text", "x170 y" (y + 3) " w110", "")
+        ImgStatus[it[1]] := st
+        G.Add("Button", "x285 y" y " w100", "框選截圖").OnEvent("Click", PickImage.Bind(it[1]))
+        G.Add("Button", "x390 y" y " w70", "查看").OnEvent("Click", ViewImage.Bind(it[1]))
+        G.Add("Button", "x465 y" y " w70", "刪除").OnEvent("Click", DeleteImage.Bind(it[1]))
+        G.Add("Text", "x50 y" (y + 29) " w520 c808080", it[3])
+        y += 54
+    }
+    G.Add("Text", "x30 y207 w140", "水面位置 X / Y")
+    fwx := Reg("Fish.WaterX", G.Add("Edit", "x170 y204 w55 Number"))
+    fwy := Reg("Fish.WaterY", G.Add("Edit", "x230 y204 w55 Number"))
+    G.Add("Button", "x290 y203 w95", "點選位置").OnEvent("Click", PickCoord.Bind(fwx, fwy, "game"))
+    G.Add("Button", "x390 y203 w70", "清除").OnEvent("Click", ClearCoord.Bind(fwx, fwy))
+    G.Add("Text", "x50 y231 w520 c808080", "角色站在釣魚點時，在遊戲畫面上點一下要拋竿的水面")
+    G.Add("Text", "x30 y262 w140", "釣竿快捷鍵（選填）")
+    Reg("Fish.RodKey", G.Add("ComboBox", "x170 y258 w80", ["", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]), "combo")
+    G.Add("Text", "x260 y262 w335 c808080", "釣竿放在快捷列就選那格的鍵，不用開背包")
+    G.Add("Text", "x30 y295 w140", "每隔幾秒檢查")
+    Reg("Fish.CheckSec", G.Add("Edit", "x170 y292 w55 Number"))
+    G.Add("Text", "x260 y295 w80", "背包鍵")
+    Reg("Fish.BagKey", G.Add("ComboBox", "x320 y291 w80", ["Tab", "I", "^I"]), "combo")
+    G.Add("Button", "x420 y288 w165 h30", "🎣 測試釣魚").OnEvent("Click", TestFish)
+    G.Add("Text", "x30 y330 w570 c808080", "釣魚的帳號建議也勾「掛機後不要縮小視窗」，縮小的視窗每次檢查都要先打開。")
+
     ; ---------------- 下方控制區 ----------------
     tab.UseTab()
     G.SetFont("s11 bold")
@@ -520,8 +556,9 @@ PickWindowProcess() {
 }
 
 ; ---------------- 帳號清單 ----------------
-NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1, noMin := 0, death := 0, bless := "") {
+NewAcc(name, user, pass, enabled := 1, cx := "", cy := "", prio := 0, soul := 0, hunt := 1, noMin := 0, death := 0, bless := "", fish := 0) {
     return {name: name, user: user, pass: pass, enabled: enabled, charX: cx, charY: cy, prio: prio, soul: soul, hunt: hunt, noMin: noMin
+        , fish: fish, lastFishCheck: 0, fishFails: 0
         , deathWatch: death, lastDeathCheck: 0, pendingRevive: false, reviveAt: 0, bless: bless
         , hwnd: 0, state: "none", afk: false, attempts: 0, cooldownUntil: 0
         , nextCheck: 0, lastKnown: 0, launchStart: 0, needLauncherClick: false
@@ -535,7 +572,7 @@ ResetRuntime(a) {
         LaunchingAcc := 0
     a.hwnd := 0, a.state := "none", a.afk := false, a.attempts := 0
     a.pendingAfk := false, a.ingameSeen := false, a.ingameDebug := false, a.pid := 0, a.waitDebug := false
-    a.pendingRevive := false, a.lastDeathCheck := 0
+    a.pendingRevive := false, a.lastDeathCheck := 0, a.lastFishCheck := 0, a.fishFails := 0
     a.cooldownUntil := 0, a.nextCheck := 0, a.lastKnown := A_TickCount
 }
 
@@ -559,7 +596,7 @@ RefreshLV() {
     }
 }
 
-CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功") (a.noMin ? "｜不縮小" : "") (a.deathWatch ? "｜監測死亡" : "") (a.bless != "" ? "｜加護" a.bless : "")
+CharText(a) => ((a.charX != "" && a.charY != "") ? a.charX "," a.charY : "共用") (a.soul ? "｜魂體" : "") (a.hunt ? "" : "｜不練功") (a.noMin ? "｜不縮小" : "") (a.deathWatch ? "｜監測死亡" : "") (a.bless != "" ? "｜加護" a.bless : "") (a.fish ? "｜🎣釣魚" : "")
 
 LVCheck(ctrl, item, checked) {
     if Refreshing || item < 1 || item > Accounts.Length
@@ -606,8 +643,10 @@ EditAccount(idx) {
     dlg.Add("Text", "x35 y311 w120", "不滅的加護剩")
     eBless := dlg.Add("Edit", "x155 y308 w50 Number", src.bless)
     dlg.Add("Text", "x210 y311 w160 c808080", "個（空白＝不檢查）")
-    ok := dlg.Add("Button", "x135 y344 w95 Default", "確定")
-    cancel := dlg.Add("Button", "x240 y344 w95", "取消")
+    eFish := dlg.Add("Checkbox", "x15 y340 w340", "🎣 自動釣魚（不練功，改用「⑧ 釣魚」的設定釣魚）")
+    eFish.Value := src.fish ? 1 : 0
+    ok := dlg.Add("Button", "x135 y374 w95 Default", "確定")
+    cancel := dlg.Add("Button", "x240 y374 w95", "取消")
 
     SaveIt(*) {
         n := Trim(eName.Value), u := Trim(eUser.Value), p := ePass.Value
@@ -630,9 +669,9 @@ EditAccount(idx) {
         if idx {
             src.name := n, src.user := u, src.pass := p, src.charX := eCX.Value, src.charY := eCY.Value
             src.prio := ePrio.Value, src.soul := eSoul.Value, src.hunt := eHunt.Value, src.noMin := eNoMin.Value
-            src.deathWatch := eDeath.Value, src.bless := eBless.Value
+            src.deathWatch := eDeath.Value, src.bless := eBless.Value, src.fish := eFish.Value
         } else
-            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value, eNoMin.Value, eDeath.Value, eBless.Value))
+            Accounts.Push(NewAcc(n, u, p, 1, eCX.Value, eCY.Value, ePrio.Value, eSoul.Value, eHunt.Value, eNoMin.Value, eDeath.Value, eBless.Value, eFish.Value))
         RefreshLV()
         GuiToCfg()
         SaveConfig()
@@ -1337,6 +1376,12 @@ Step(a) {
                         return
                     }
                 }
+                ; 自動釣魚：每隔一段時間看釣魚中圖標還在不在
+                if a.fish && A_TickCount - a.lastFishCheck > Max(20, N("Fish.CheckSec", 60)) * 1000 {
+                    a.lastFishCheck := A_TickCount
+                    CheckFishing(a)
+                    return
+                }
                 if a.noMin {
                     try {
                         if WinGetMinMax("ahk_id " a.hwnd) = -1 {
@@ -1802,7 +1847,11 @@ PressAfk(a) {
     }
     a.afk := true, a.attempts := 0
     AccLog(a, "已按 " key "，補血程式啟動")
-    if N("AFK.AutoClick", 1) = 1 && a.hunt
+    if a.fish {
+        Sleep 1000
+        DoFish(a.hwnd, "[" a.name "] ")
+        a.lastFishCheck := A_TickCount
+    } else if N("AFK.AutoClick", 1) = 1 && a.hunt
         StartAutoHunt(a)
     a.status := "✔ 掛機中"
     if N("AFK.Minimize", 1) = 1 && !a.noMin {
@@ -1938,6 +1987,131 @@ AfterRevive(a) {
     if N("AFK.AutoClick", 1) = 1 && a.hunt
         StartAutoHunt(a)
     AccLog(a, "回村後已補開掛機（Home 沒有重按）")
+}
+
+; =====================================================================
+;  自動釣魚：（背包）雙擊釣竿 → 點水面 → 確認出現釣魚中圖標
+; =====================================================================
+DoFish(hwnd, who := "") {
+    if !hwnd || !WinExist("ahk_id " hwnd)
+        return false
+    try {
+        if WinGetMinMax("ahk_id " hwnd) = -1 {
+            WinRestore("ahk_id " hwnd)
+            Sleep 1500
+        }
+    }
+    ActivateGame(hwnd)
+    MoveMouseAway()
+    Sleep 500
+    fx := 0, fy := 0
+    if FindImage(hwnd, "fish_on", &fx, &fy)
+        return true                                   ; 已經在釣了
+    wx := N("Fish.WaterX", 0), wy := N("Fish.WaterY", 0)
+    if wx <= 0 || wy <= 0 {
+        Log(who "⚠ 還沒設定水面位置（到「⑧ 釣魚」點選位置）")
+        return false
+    }
+    rodKey := Trim(C("Fish.RodKey", ""))
+    bagKey := C("Fish.BagKey", "Tab")
+    bagOpened := false
+    if rodKey != "" {
+        PressKey("{" rodKey "}")
+    } else {
+        rod := ImgPath("fish_rod")
+        if !FileExist(rod) {
+            Log(who "⚠ 還沒截「背包裡的釣竿」圖（到「⑧ 釣魚」框選截圖）")
+            return false
+        }
+        if !FindImage(hwnd, "fish_rod", &fx, &fy) {     ; 背包沒開 → 打開
+            PressKey("{" bagKey "}")
+            bagOpened := true
+            Sleep 1200
+            MoveMouseAway()
+            Sleep 200
+            if !FindImage(hwnd, "fish_rod", &fx, &fy) {
+                Log(who "背包裡找不到保羅的釣竿（圖示被捲到下面了？）")
+                PressKey("{" bagKey "}")
+                return false
+            }
+        }
+        sz := ImgSize(rod)
+        Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+        Sleep 80
+        Click((fx + sz.w // 2) " " (fy + sz.h // 2))
+    }
+    Sleep 800
+    Click(wx " " wy)                                 ; 點水面
+    Sleep 300
+    MoveMouseAway()
+    if bagOpened {
+        Sleep 600
+        PressKey("{" bagKey "}")                     ; 關背包
+    }
+    if !FileExist(ImgPath("fish_on")) {
+        Log(who "🎣 已拋竿（沒有「釣魚中圖標」截圖，無法確認）")
+        return true
+    }
+    loop 10 {
+        Sleep 500
+        if FindImage(hwnd, "fish_on", &fx, &fy) {
+            Log(who "🎣 開始釣魚")
+            return true
+        }
+    }
+    Log(who "點了水面，但沒看到釣魚中圖標（水面位置對嗎？）")
+    return false
+}
+
+CheckFishing(a) {
+    if !FileExist(ImgPath("fish_on"))
+        return
+    minimized := false
+    try minimized := (WinGetMinMax("ahk_id " a.hwnd) = -1)
+    fx := 0, fy := 0
+    if !minimized && FindInWindowNoActivate(a.hwnd, ImgPath("fish_on"), &fx, &fy) {
+        a.fishFails := 0
+        return
+    }
+    ; 可能被別的視窗擋住、縮小，或真的停了 → 叫到前面再確認，停了就重釣
+    if DoFish(a.hwnd, "[" a.name "] ")
+        a.fishFails := 0
+    else {
+        a.fishFails++
+        if a.fishFails >= 3 {
+            AccLog(a, "⚠ 連續 3 次沒釣成功，5 分鐘後再試")
+            a.lastFishCheck := A_TickCount + 240000
+            a.fishFails := 0
+        }
+    }
+    if minimized && !a.noMin && N("AFK.Minimize", 1) = 1 {
+        Sleep 500
+        Tag(a, true)
+        try WinMinimize("ahk_id " a.hwnd)
+    }
+}
+
+TestFish(*) {
+    if Running {
+        MsgBox "請先按「停止」再測試。", APP, "Icon!"
+        return
+    }
+    GuiToCfg()
+    SaveConfig()
+    if MsgBox("角色先站到釣魚點。`n按「確定」後，3 秒內在要測試的遊戲視窗上點一下。", APP, "OKCancel Iconi") != "OK"
+        return
+    G.Hide()
+    Sleep 3000
+    hwnd := WinExist("A")
+    p := C("Game.ProcessName")
+    ok := false
+    if hwnd && p != "" && WinGetProcessName("ahk_id " hwnd) = p
+        ok := DoFish(hwnd, "[測試] ")
+    else
+        Log("[測試] 目前不是遊戲視窗，取消")
+    G.Show()
+    RefreshImgStatus()
+    MsgBox ok ? "🎣 釣魚成功開始！" : "沒有成功，請看下面的紀錄。", APP
 }
 
 ; 缺少的內建圖片自動從 GitHub 下載（新電腦或新功能用）
@@ -2749,7 +2923,7 @@ LoadConfig() {
         u := C(s "Username")
         if u = ""
             continue
-        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1), N(s "NoMinimize", 0), N(s "DeathWatch", 0), C(s "Bless", "")))
+        Accounts.Push(NewAcc(C(s "Name", u), u, C(s "Password"), N(s "Enabled", 1), C(s "CharX"), C(s "CharY"), N(s "Priority", 0), N(s "Soul", 0), N(s "Hunt", 1), N(s "NoMinimize", 0), N(s "DeathWatch", 0), C(s "Bless", ""), N(s "Fish", 0)))
     }
     ; 舊版單帳號設定自動搬過來
     if Accounts.Length = 0 && C("Account.Username") != ""
@@ -2775,7 +2949,7 @@ SaveConfig() {
         enc := a.pass = "" ? "" : DpapiEncrypt(a.pass)
         txt .= "`r`n[Account" i "]`r`nName=" a.name "`r`nUsername=" a.user
             . "`r`nPassword=" (enc != "" ? "dpapi:" enc : a.pass)
-            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nNoMinimize=" (a.noMin ? 1 : 0) "`r`nDeathWatch=" (a.deathWatch ? 1 : 0) "`r`nBless=" a.bless "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
+            . "`r`nEnabled=" a.enabled "`r`nPriority=" (a.prio ? 1 : 0) "`r`nSoul=" (a.soul ? 1 : 0) "`r`nHunt=" (a.hunt ? 1 : 0) "`r`nNoMinimize=" (a.noMin ? 1 : 0) "`r`nDeathWatch=" (a.deathWatch ? 1 : 0) "`r`nBless=" a.bless "`r`nFish=" (a.fish ? 1 : 0) "`r`nCharX=" a.charX "`r`nCharY=" a.charY "`r`n"
     }
     try {
         fo := FileOpen(CFG_FILE, "w", "UTF-8")
