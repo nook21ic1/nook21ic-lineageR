@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.3.4
+;@Ahk2Exe-SetVersion 1.3.5
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.3.4"
+global APP_VERSION := "1.3.5"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -116,11 +116,8 @@ if N("General.AutoStart") = 1 && Validate() = ""
     StartMonitor()
 
 ; F12 緊急停止（不用也沒關係）
-$F12:: {
-    StopMonitor()
-    if TimersOn
-        ToggleTimers()
-}
+$F12:: StopMonitor()              ; F12：只停掛機監控
+$^F12:: ToggleTimers()            ; Ctrl+F12：定時按鍵 開／關
 
 ; =====================================================================
 ;  介面
@@ -323,7 +320,7 @@ BuildGui() {
 
     ; ---------------- ⑦ 定時按鍵 ----------------
     tab.UseTab(7)
-    G.Add("Text", "x25 y45 w400 c404040", "每隔一段時間自動按鍵。「長壓」填 0＝點一下，`n填 3＝按住 3 秒再放開。縮小的視窗會先打開、按完再縮小。")
+    G.Add("Text", "x25 y45 w400 c404040", "每隔一段時間自動按鍵（快捷鍵 Ctrl+F12 開／關）`n長壓填 0＝點一下，填 3＝按住 3 秒；縮小的視窗會自動處理")
     G.SetFont("s11 bold")
     BtnTimers := G.Add("Button", "x430 y40 w170 h42", "▶ 開始定時按鍵")
     G.SetFont("s10 norm")
