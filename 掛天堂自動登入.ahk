@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.3
+;@Ahk2Exe-SetVersion 1.6.4
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.3"
+global APP_VERSION := "1.6.4"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2181,24 +2181,67 @@ FindWaterOrWalk(hwnd, &wx, &wy, who := "", tried := "") {
     try WinGetClientPos(, , &w, &h, "ahk_id " hwnd)
     catch
         return false
-    dirs := Map("下", [0, 1], "左下", [-1, 1], "右下", [1, 1], "左", [-1, 0], "右", [1, 0], "上", [0, -1], "左上", [-1, -1], "右上", [1, -1])
-    d := dirs.Has(C("Fish.WalkDir", "下")) ? dirs[C("Fish.WalkDir", "下")] : [0, 1]
-    px := w // 2 + Round(d[1] * w * 0.22)
-    py := Min(Round(h * 0.68), Max(Round(h * 0.15), h // 2 + Round(d[2] * h * 0.20)))
-    Log(who "附近沒看到水池，往" C("Fish.WalkDir", "下") "走找找看")
+    ; 8 個方向（順時針），被人擋住就輪流試旁邊的方向繞過去
+    names := ["下", "左下", "左", "左上", "上", "右上", "右", "右下"]
+    vecs := [[0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1], [1, 0], [1, 1]]
+    base := 1
+    for i, nm in names
+        if nm = C("Fish.WalkDir", "下")
+            base := i
+    detour := [0, 1, -1, 2, -2]                    ; 原方向 → 斜 45 度兩邊 → 橫 90 度兩邊
+    k := 1, stuck := 0
+    Log(who "附近沒看到水池，往" names[base] "走找找看")
     loop steps {
+        idx := Mod(base - 1 + detour[k] + 8, 8) + 1
+        d := vecs[idx]
+        px := w // 2 + Round(d[1] * w * 0.22)
+        py := Min(Round(h * 0.80), Max(Round(h * 0.15), h // 2 + Round(d[2] * h * 0.22)))
         ActivateGame(hwnd)
+        MoveMouseAway()
+        g1 := GrabClient(hwnd)
         Click(px " " py)
         Sleep 2500
         MoveMouseAway()
         Sleep 300
+        g2 := GrabClient(hwnd)
         if FindWater(hwnd, &wx, &wy, tried) {
             Log(who "走了 " A_Index " 次，找到水池")
             return true
         }
+        if g1 && g2 && !ScreenMoved(g1, g2) {
+            ; 畫面幾乎沒動＝被人物或障礙物卡住 → 換下一個方向
+            k := Mod(k, detour.Length) + 1
+            stuck++
+            Log(who "好像被擋住了，改往" names[Mod(base - 1 + detour[k] + 8, 8) + 1] "繞過去")
+        } else {
+            if k != 1 && stuck
+                k := 1                             ; 繞開了，下一步回到原本的方向
+            stuck := 0
+        }
     }
     Log(who "走了 " steps " 次還是沒找到水池")
     return false
+}
+
+; 兩張畫面比較：角色有走動的話鏡頭會跟著移動，大部分的點都會變
+ScreenMoved(g1, g2) {
+    if g1.w != g2.w || g1.h != g2.h
+        return true
+    total := 0, changed := 0
+    y := Round(g1.h * 0.12)
+    while y < Round(g1.h * 0.80) {
+        x := Round(g1.w * 0.05)
+        while x < Round(g1.w * 0.75) {
+            o := (y * g1.w + x) * 4
+            c1 := NumGet(g1.buf, o, "uint"), c2 := NumGet(g2.buf, o, "uint")
+            if Abs(((c1 >> 16) & 255) - ((c2 >> 16) & 255)) + Abs(((c1 >> 8) & 255) - ((c2 >> 8) & 255)) + Abs((c1 & 255) - (c2 & 255)) > 60
+                changed++
+            total++
+            x += 37
+        }
+        y += 29
+    }
+    return total && changed / total > 0.45
 }
 
 ; 在角色附近找水面顏色（由中間往外擴大找，避開上方和下方介面）
