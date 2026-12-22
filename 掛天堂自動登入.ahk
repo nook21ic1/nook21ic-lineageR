@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.6
+;@Ahk2Exe-SetVersion 1.6.8
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.6"
+global APP_VERSION := "1.6.8"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -421,9 +421,10 @@ BuildGui() {
     simgs := [
         ["shop_item",  "要賣的道具",   "打開背包，只框道具本身的圖案（右下角的數量數字不要框進去）"],
         ["shop_price", "價格提示字",   "道具拖到販售格子後跳出「提醒」視窗，只框「請設定1件物品的價格。」這行字"],
-        ["shop_ok",    "確認按鈕",     "框住橘色的「確認」按鈕（價格視窗和個人商店的確認一樣，框一次就好）"]
+        ["shop_ok",    "確認按鈕",     "只框「確認」兩個字（個人商店那顆的小字程式已內建）"],
+        ["shop_on",    "擺攤中的自己（選填）", "擺好攤後，框自己角色坐著擺攤的樣子（畫面正中間），有截就不會重擺"]
     ]
-    y := 92
+    y := 84
     for it in simgs {
         G.Add("Text", "x30 y" (y + 3) " w140", it[2])
         st := G.Add("Text", "x170 y" (y + 3) " w110", "")
@@ -431,8 +432,8 @@ BuildGui() {
         G.Add("Button", "x285 y" y " w100", "框選截圖").OnEvent("Click", PickImage.Bind(it[1]))
         G.Add("Button", "x390 y" y " w70", "查看").OnEvent("Click", ViewImage.Bind(it[1]))
         G.Add("Button", "x465 y" y " w70", "刪除").OnEvent("Click", DeleteImage.Bind(it[1]))
-        G.Add("Text", "x50 y" (y + 29) " w540 c808080", it[3])
-        y += 54
+        G.Add("Text", "x50 y" (y + 25) " w540 c808080", it[3])
+        y += 43
     }
     G.Add("Text", "x30 y262 w90", "商店鍵")
     Reg("Shop.Key", G.Add("ComboBox", "x110 y258 w70", ["F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]), "combo")
@@ -1195,6 +1196,7 @@ StartMonitor() {
         for a in Accounts {
             if !a.hwnd && InStr(t, Tag(a)) {
                 a.hwnd := h, a.state := "check", a.afk := true
+                a.shopDone := true                 ; 已經開著的擺攤帳號當作已在擺攤，不重擺（按商店鍵會把攤收掉）
                 try a.pid := WinGetPID("ahk_id " h)
                 matched := true
                 break
@@ -2514,6 +2516,20 @@ DragItem(x1, y1, x2, y2) {
     MoveMouseAway()
 }
 
+; 角色（畫面正中間）是不是擺攤的樣子：只在中間一小塊找，旁邊別人的攤位不算
+ShopOnNow(hwnd) {
+    f := ImgPath("shop_on")
+    try WinGetClientPos(, , &w, &h, "ahk_id " hwnd)
+    catch
+        return false
+    sz := ImgSize(f)
+    x1 := w // 2 - 90 - sz.w // 2, y1 := h // 2 - 110 - sz.h // 2
+    x2 := w // 2 + 90 + sz.w // 2, y2 := h // 2 + 70 + sz.h // 2
+    fx := 0, fy := 0
+    try return ImageSearch(&fx, &fy, Max(0, x1), Max(0, y1), Min(w - 1, x2), Min(h - 1, y2), "*" N("Images.Variation", 40) " " f)
+    return false
+}
+
 ; 擺攤：先確認站在空的草坪上，不是就走過去；失敗換一塊草坪再試
 DoShop(hwnd, who := "") {
     if !hwnd || !WinExist("ahk_id " hwnd)
@@ -2522,6 +2538,16 @@ DoShop(hwnd, who := "") {
         if WinGetMinMax("ahk_id " hwnd) = -1 {
             WinRestore("ahk_id " hwnd)
             Sleep 1500
+        }
+    }
+    ; 已經在擺攤就不要再開（再按商店鍵會收攤）
+    if FileExist(ImgPath("shop_on")) {
+        ActivateGame(hwnd)
+        MoveMouseAway()
+        Sleep 400
+        if ShopOnNow(hwnd) {
+            Log(who "已經在擺攤中，不用重擺")
+            return true
         }
     }
     move := N("Shop.MoveToGrass", 1) = 1
@@ -3064,9 +3090,26 @@ DoUpdate(remote) {
     newExe := A_ScriptDir "\update_new.exe"
     try FileDelete newExe
     SetStatus("下載新版本中…")
-    try Download(UPDATE_BASE "%E6%8E%9B%E5%A4%A9%E5%A0%82%E8%87%AA%E5%8B%95%E7%99%BB%E5%85%A5.exe?t=" A_Now A_TickCount, newExe)
-    catch {
-        MsgBox "下載新版本失敗，請稍後再試。", APP, "Icon!"
+    fname := "%E6%8E%9B%E5%A4%A9%E5%A0%82%E8%87%AA%E5%8B%95%E7%99%BB%E5%85%A5.exe"
+    urls := [UPDATE_BASE fname, "https://github.com/nook21ic1/nook21ic-lineageR/raw/main/" fname]
+    got := false, lastErr := ""
+    loop 4 {                                    ; 剛上傳時 GitHub 還在更新，失敗就等一下再試、換網址
+        url := urls[A_Index <= 3 ? 1 : 2] "?t=" A_Now A_TickCount
+        try {
+            try FileDelete newExe
+            Download(url, newExe)
+            if FileExist(newExe) && FileGetSize(newExe) > 300000 {
+                got := true
+                break
+            }
+        } catch as e
+            lastErr := e.Message
+        SetStatus("下載失敗，" (A_Index < 4 ? "5 秒後再試…" : ""))
+        Sleep 5000
+    }
+    if !got {
+        Log("下載新版本失敗：" lastErr)
+        MsgBox "下載新版本失敗（GitHub 剛更新時會這樣），請過幾分鐘再按一次「檢查更新」。", APP, "Icon!"
         return
     }
     ok := false
