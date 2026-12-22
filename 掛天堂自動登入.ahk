@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.5
+;@Ahk2Exe-SetVersion 1.6.6
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.5"
+global APP_VERSION := "1.6.6"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -59,6 +59,7 @@ global DEFAULTS := Map(
     "General.MinimizeOnStart", "1",
     "Timers.Hotkey", "F1",
     "Fish.CheckSec", "900",
+    "Timers.HoldMode", "掃描碼",
     "Fish.BagKey", "Tab",
     "Fish.AutoWater", "1",
     "Fish.WaterColor", "0x05727F",
@@ -368,7 +369,10 @@ BuildGui() {
         Reg(k ".Hold", G.Add("Edit", "x475 y" y " w60 Number"))
         y += 30
     }
-    G.Add("Text", "x25 y352 w570 c808080", "按鍵也可以直接打，例如 ^1（Ctrl+1）、+F5（Shift+F5）。每隔至少 5 秒。")
+    G.Add("Text", "x25 y353 w70", "長壓方式")
+    Reg("Timers.HoldMode", G.Add("DropDownList", "x95 y349 w100", ["掃描碼", "一般", "SendInput"]), "ddl")
+    G.Add("Button", "x205 y347 w150 h28", "⌨ 測試長壓 5 秒").OnEvent("Click", TestHold)
+    G.Add("Text", "x365 y353 w235 c808080", "遊戲沒反應就換一種方式再測")
 
     ; ---------------- ⑧ 釣魚 ----------------
     tab.UseTab(8)
@@ -3224,6 +3228,55 @@ TimerDueExcept(exceptRi) {
     return false
 }
 
+; 長壓的送鍵方式：有些遊戲只認掃描碼（跟實體鍵盤一樣的訊號）
+HoldKey(name, down) {
+    mode := C("Timers.HoldMode", "掃描碼")
+    if mode = "掃描碼" {
+        vk := GetKeyVK(name), sc := GetKeySC(name)
+        if vk && sc {
+            flags := 0x8 | (sc > 0xFF ? 0x1 : 0) | (down ? 0 : 0x2)   ; SCANCODE / EXTENDED / KEYUP
+            DllCall("keybd_event", "uchar", vk, "uchar", sc & 0xFF, "uint", flags, "uptr", 0)
+            return
+        }
+    }
+    k := "{" name (down ? " down}" : " up}")
+    if mode = "SendInput"
+        SendInput(k)
+    else
+        PressKey(k)
+}
+
+TestHold(*) {
+    GuiToCfg()
+    SaveConfig()
+    key := ""
+    loop 8 {
+        if N("Timer" A_Index ".Enabled") = 1 && N("Timer" A_Index ".Hold", 0) > 0 {
+            key := Trim(C("Timer" A_Index ".Key"))
+            break
+        }
+    }
+    if key = ""
+        key := "F10"
+    RegExMatch(key, "^[\^+!#]*(.+)$", &m)
+    name := m[1]
+    if MsgBox("用「" C("Timers.HoldMode", "掃描碼") "」方式長壓 " name " 5 秒。`n按「確定」後，3 秒內點一下要測試的遊戲視窗。", APP, "OKCancel Iconi") != "OK"
+        return
+    G.Hide()
+    Sleep 3000
+    hwnd := WinExist("A")
+    HoldKey(name, true)
+    end := A_TickCount + 5000
+    while A_TickCount < end && WinActive("ahk_id " hwnd) {
+        Sleep 50
+        HoldKey(name, true)
+    }
+    HoldKey(name, false)
+    G.Show()
+    Log("測試長壓：" C("Timers.HoldMode", "掃描碼") " 方式長壓 " name)
+    MsgBox "測試完成。角色有一直動作嗎？`n沒有的話，換另一種「長壓方式」再測一次。", APP
+}
+
 DoTimerKey(a, key, hold, ri := 0) {
     hwnd := a.hwnd
     wasMin := false
@@ -3263,7 +3316,9 @@ DoTimerKey(a, key, hold, ri := 0) {
         mods .= "{Alt down}"
     if hold > 0 {
         ; 長壓：跟手指按住一樣，持續送「按下」，時間到才放開
-        PressKey(mods "{" name " down}")
+        if mods != ""
+            PressKey(mods)
+        HoldKey(name, true)
         start := A_TickCount
         end := start + hold * 1000
         why := ""
@@ -3285,9 +3340,11 @@ DoTimerKey(a, key, hold, ri := 0) {
                     break
                 }
             }
-            PressKey("{" name " down}")
+            HoldKey(name, true)
         }
-        PressKey("{" name " up}" StrReplace(mods, " down}", " up}"))
+        HoldKey(name, false)
+        if mods != ""
+            PressKey(StrReplace(mods, " down}", " up}"))
         AccLog(a, "定時按鍵：長壓 " key " " Round((A_TickCount - start) / 1000) " 秒" why)
         cut := (why = "，先去按別的視窗")
     } else {
