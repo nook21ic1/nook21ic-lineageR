@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.4
+;@Ahk2Exe-SetVersion 1.6.5
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.4"
+global APP_VERSION := "1.6.5"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -3177,8 +3177,9 @@ RunDueTimer() {
                 }
                 if now < TimerNext[id]
                     continue
-                DoTimerKey(a, r.key, r.hold, ri)
-                TimerNext[id] := A_TickCount + r.iv * 1000
+                cut := DoTimerKey(a, r.key, r.hold, ri)
+                ; 長壓被別的視窗插隊 → 按完馬上回來繼續壓，不用再等間隔
+                TimerNext[id] := cut ? A_TickCount : A_TickCount + r.iv * 1000
                 return true
             }
         }
@@ -3193,7 +3194,7 @@ TimerRule(ri) {
     key := Trim(C(k ".Key"))
     if key = ""
         return 0
-    return {key: key, iv: Max(5, N(k ".Interval", 60)), hold: N(k ".Hold", 0), who: Trim(C(k ".Account", "全部"))}
+    return {key: key, iv: Max(1, N(k ".Interval", 60)), hold: N(k ".Hold", 0), who: Trim(C(k ".Account", "全部"))}
 }
 
 TimerAccountOk(a, r) {
@@ -3248,7 +3249,7 @@ DoTimerKey(a, key, hold, ri := 0) {
         AccLog(a, "定時按鍵：沒辦法切換到這個視窗，這次跳過")
         if wasMin && !a.noMin
             try WinMinimize("ahk_id " hwnd)
-        return
+        return false
     }
     Sleep 400
     RegExMatch(key, "^([\^+!#]*)(.+)$", &m)
@@ -3268,6 +3269,10 @@ DoTimerKey(a, key, hold, ri := 0) {
         why := ""
         while A_TickCount < end {
             Sleep 50
+            if !TimersOn {
+                why := "，已停止"
+                break
+            }
             if ri && TimerDueExcept(ri) {           ; 別的規則時間到了 → 先放開，等一下再回來繼續
                 why := "，先去按別的視窗"
                 break
@@ -3284,6 +3289,7 @@ DoTimerKey(a, key, hold, ri := 0) {
         }
         PressKey("{" name " up}" StrReplace(mods, " down}", " up}"))
         AccLog(a, "定時按鍵：長壓 " key " " Round((A_TickCount - start) / 1000) " 秒" why)
+        cut := (why = "，先去按別的視窗")
     } else {
         PressKey(mods "{" name " down}")
         Sleep 80
@@ -3294,6 +3300,7 @@ DoTimerKey(a, key, hold, ri := 0) {
         Sleep 400
         try WinMinimize("ahk_id " hwnd)
     }
+    return IsSet(cut) ? cut : false
 }
 
 ; ---------------- 維護時間 ----------------
