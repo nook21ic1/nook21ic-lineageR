@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.8
+;@Ahk2Exe-SetVersion 1.6.9
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.8"
+global APP_VERSION := "1.6.9"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -2830,7 +2830,7 @@ EnsureDefaultImages() {
         if FileExist(f)
             continue
         try {
-            Download(UPDATE_BASE "img_default/" name ".png?t=" A_Now, f)
+            GetFromRepo("img_default/" name ".png", f, 200)
             if FileGetSize(f) < 100
                 FileDelete f
             else
@@ -3047,10 +3047,31 @@ SaveScreenRegion(x, y, w, h, file) {
 ImgPath(name) => IMG_DIR "\" name ".png"
 
 ; ---------------- 線上更新 ----------------
+; 從 GitHub 下載：輪流試 3 個網址（各試 2 次），有些網路連 raw.githubusercontent.com 時好時壞
+; cdnPath：jsDelivr 會快取舊檔，所以 exe 另外放一份「每版不同檔名」的 dl/gtt_版本.exe 給它
+GetFromRepo(path, dest, minSize := 1, cdnPath := "") {
+    urls := [UPDATE_BASE path
+        , "https://github.com/nook21ic1/nook21ic-lineageR/raw/main/" path
+        , "https://cdn.jsdelivr.net/gh/nook21ic1/nook21ic-lineageR@main/" (cdnPath != "" ? cdnPath : path)]
+    for url in urls {
+        loop 2 {
+            try {
+                try FileDelete dest
+                Download(url "?t=" A_Now A_TickCount, dest)
+                if FileExist(dest) && FileGetSize(dest) >= minSize
+                    return true
+            }
+            Sleep 1500
+        }
+    }
+    try FileDelete dest
+    return false
+}
 CheckUpdate(silent := true) {
     tmp := A_Temp "\gtt_version.json"
     try {
-        Download(UPDATE_BASE "version.json?t=" A_Now A_TickCount, tmp)
+        if !GetFromRepo("version.json", tmp, 10)
+            throw Error("download")
         txt := FileRead(tmp, "UTF-8")
     } catch {
         if !silent
@@ -3090,26 +3111,11 @@ DoUpdate(remote) {
     newExe := A_ScriptDir "\update_new.exe"
     try FileDelete newExe
     SetStatus("下載新版本中…")
-    fname := "%E6%8E%9B%E5%A4%A9%E5%A0%82%E8%87%AA%E5%8B%95%E7%99%BB%E5%85%A5.exe"
-    urls := [UPDATE_BASE fname, "https://github.com/nook21ic1/nook21ic-lineageR/raw/main/" fname]
-    got := false, lastErr := ""
-    loop 4 {                                    ; 剛上傳時 GitHub 還在更新，失敗就等一下再試、換網址
-        url := urls[A_Index <= 3 ? 1 : 2] "?t=" A_Now A_TickCount
-        try {
-            try FileDelete newExe
-            Download(url, newExe)
-            if FileExist(newExe) && FileGetSize(newExe) > 300000 {
-                got := true
-                break
-            }
-        } catch as e
-            lastErr := e.Message
-        SetStatus("下載失敗，" (A_Index < 4 ? "5 秒後再試…" : ""))
-        Sleep 5000
-    }
+    got := GetFromRepo("%E6%8E%9B%E5%A4%A9%E5%A0%82%E8%87%AA%E5%8B%95%E7%99%BB%E5%85%A5.exe", newExe, 300000, "dl/gtt_" remote ".exe")
+    lastErr := got ? "" : "三個網址都下載失敗"
     if !got {
         Log("下載新版本失敗：" lastErr)
-        MsgBox "下載新版本失敗（GitHub 剛更新時會這樣），請過幾分鐘再按一次「檢查更新」。", APP, "Icon!"
+        MsgBox "下載新版本失敗（三個下載網址都連不上），請過幾分鐘再按一次「檢查更新」。", APP, "Icon!"
         return
     }
     ok := false
