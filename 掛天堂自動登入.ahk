@@ -6,7 +6,7 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName 掛天堂自動登入
 ;@Ahk2Exe-SetDescription 掛天堂 自動登入（多帳號）
-;@Ahk2Exe-SetVersion 1.6.9
+;@Ahk2Exe-SetVersion 1.7.0
 ;@Ahk2Exe-UpdateManifest 1
 #SingleInstance Force
 Persistent
@@ -39,7 +39,7 @@ if A_Args.Length >= 2 && A_Args[1] = "/finishupdate" {
 CoordMode "Mouse", "Client"
 CoordMode "Pixel", "Client"
 
-global APP_VERSION := "1.6.9"
+global APP_VERSION := "1.7.0"
 global UPDATE_BASE := "https://raw.githubusercontent.com/nook21ic1/nook21ic-lineageR/main/"
 global APP := "掛天堂 自動登入（多帳號）"
 global CFG_FILE := A_ScriptDir "\settings.ini"
@@ -273,9 +273,10 @@ BuildGui() {
         ["login",      "登入畫面（必要）", "例：登入按鈕、帳號框旁的固定文字"],
         ["disconnect", "斷線提示（選填）", "例：斷線視窗上的文字或按鈕"],
         ["ingame",     "遊戲中（建議）",   "例：血條外框、小地圖框、快捷列"],
-        ["popup_stat", "屬性點視窗（選填）", "跳出來會先按 Esc 關掉。例：框「詳細資訊 能力資訊」那排分頁"]
+        ["popup_stat", "屬性點視窗（選填）", "跳出來會先按 Esc 關掉。例：框「詳細資訊 能力資訊」那排分頁"],
+        ["server_err", "伺服器不能用（選填）", "登入時跳「目前無法使用此伺服器」→ 關掉重開。框那行字"]
     ]
-    y := 92
+    y := 86
     for it in imgs {
         G.Add("Text", "x30 y" (y + 3) " w140", it[2])
         st := G.Add("Text", "x170 y" (y + 3) " w110", "")
@@ -283,14 +284,14 @@ BuildGui() {
         G.Add("Button", "x285 y" y " w100", "框選截圖").OnEvent("Click", PickImage.Bind(it[1]))
         G.Add("Button", "x390 y" y " w70", "查看").OnEvent("Click", ViewImage.Bind(it[1]))
         G.Add("Button", "x465 y" y " w70", "刪除").OnEvent("Click", DeleteImage.Bind(it[1]))
-        G.Add("Text", "x50 y" (y + 27) " w540 c808080", it[3])
-        y += 50
+        G.Add("Text", "x50 y" (y + 24) " w540 c808080", it[3])
+        y += 43
     }
-    G.Add("Text", "x30 y347 w110", "容許色差")
-    Reg("Images.Variation", G.Add("Edit", "x140 y344 w60 Number"))
+    G.Add("Text", "x30 y353 w110", "容許色差")
+    Reg("Images.Variation", G.Add("Edit", "x140 y350 w60 Number"))
     G.Add("UpDown", "Range0-255")
-    G.Add("Text", "x210 y347 w130 c808080", "認不到就調高")
-    G.Add("Button", "x370 y342 w165", "🔍 測試辨識").OnEvent("Click", TestDetect)
+    G.Add("Text", "x210 y353 w130 c808080", "認不到就調高")
+    G.Add("Button", "x370 y348 w165", "🔍 測試辨識").OnEvent("Click", TestDetect)
 
     ; ---------------- ⑥ 進階 ----------------
     tab.UseTab(6)
@@ -1749,6 +1750,14 @@ CheckScreen(a) {
         return
     }
 
+    if FindImage(hwnd, "server_err") {
+        a.afk := false, a.pendingAfk := false
+        AccLog(a, "⚠ 目前無法使用此伺服器 → 關掉重開")
+        KillAcc(a)
+        a.nextCheck := A_TickCount + 20000        ; 等 20 秒再重開
+        return
+    }
+
     if FindImage(hwnd, "agree") {
         a.lastKnown := now
         if !ClickTarget("Login.Agree", 1, 1000)
@@ -2825,7 +2834,7 @@ TestShop(*) {
 
 ; 缺少的內建圖片自動從 GitHub 下載（新電腦或新功能用）
 EnsureDefaultImages() {
-    for name in ["death", "btn_Death_Reconnect", "bless", "skill_soul_off", "skill_soul_off2", "skill_soul_on", "shop_ok2", "fish_on_icon"] {
+    for name in ["death", "btn_Death_Reconnect", "bless", "skill_soul_off", "skill_soul_off2", "skill_soul_on", "shop_ok2", "fish_on_icon", "server_err"] {
         f := ImgPath(name)
         if FileExist(f)
             continue
